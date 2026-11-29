@@ -40,11 +40,14 @@
 - **Fixed LLM investigator:** uses DeepInfra with `deepinfra_api_key` and `LLM_MODEL` from the root `.env` or process environment.
   - Chooses investigation actions through JSON; receives only public observations and tool results. Credentials and selected fault labels are excluded from model input.
   - Records actions, concise evidence summaries, usage, latency, and invalid responses. Limits model calls and investigation cost; no scripted fallback or model-weight updates.
-- **Validation:** 19 offline tests pass: 12 environment/baseline tests and seven LLM-loop/transport tests.
+- **OpenEnv wrapper:** optional [local server and typed client](../Case_ServiceDesk/Agent_System/openenv_service_desk/README.md), pinned to OpenEnv 0.15.0 in a separate virtual environment.
+  - Both investigators use the same actions through a WebSocket connection; the application and evaluator logic are unchanged.
+  - Public session state contains only progress. Fault selection stays in the experiment harness; selected labels and evaluator internals are not exposed through client tools.
+- **Validation:** 26 automated tests pass without model API calls: 12 environment/baseline, seven LLM-loop/transport, and seven OpenEnv tests.
   - Scripted coverage includes all four faults and a healthy control across 10 seeds.
   - The four-fault demo succeeds at cost 9 per investigation under the initial illustrative cost model.
   - The live LLM result below covers one seed; no RL-trained policy or generalization result exists yet.
-- **Current limits:** custom `reset`/`step` API; no Gymnasium, OpenEnv, or LLM training integration yet.
+- **Current limits:** local simulator and OpenEnv transport are implemented; Gymnasium adaptation, MCP, container deployment, and RL training remain future work.
   - Evidence references are validated for existence; explanation quality is not graded yet.
 
 ## First LLM evaluation
@@ -65,14 +68,24 @@
 - **Artifacts:** [`llm_seed7.json`](../Case_ServiceDesk/Agent_System/runs/llm_seed7.json) contains full results and trajectories; generated runs are git-ignored.
   - Investigation-cost units are separate from provider token usage and estimated charges. This small known-fault test does not establish generalization or explanation quality.
 
+## OpenEnv prototype results
+
+- **Scripted parity:** all four faults pass through the actual local OpenEnv client with identical full trajectories, cost 9, and return 3.55 compared with the original simulator.
+  - Direct wrapper tests cover four faults plus healthy across seeds 0, 7, and 19. Real WebSocket tests cover all five scenarios at seed 7.
+  - Tests also check reset reproducibility, typed action validation, budget exhaustion, correctable evidence errors, public state, and two independent concurrent sessions.
+- **Live LLM smoke test:** the configured model diagnoses and repairs the identity-mapping fault through OpenEnv at seed 7: 10 calls, cost 14, return 3.30, one corrected malformed reply.
+  - Other fault families have not yet been evaluated with live LLM calls through OpenEnv. Transport parity does not require identical generated text across model runs.
+- **Artifacts:** [`openenv_scripted_seed7.json`](../Case_ServiceDesk/Agent_System/runs/openenv_scripted_seed7.json) and [`openenv_llm_seed7.json`](../Case_ServiceDesk/Agent_System/runs/openenv_llm_seed7.json).
+- **Next:** generate varied successful and failed investigations, expand controls/seeds, and compare reward designs before introducing a trainer.
+
 ## Open Sources Inspection
 
-- **Review date:** November 28, 2026. Reviewed official repository documentation, selected guides, and AppWorld evaluator code; none of these frameworks has been installed or run in this project.
+- **Review date:** November 28, 2026. Reviewed official documentation, selected guides, and AppWorld evaluator code. OpenEnv 0.15.0 is now installed and tested locally; the other four projects remain inspection-only.
 - **Priority:** descending order of usefulness to our next experiments, based on our service-desk case. These are recommendations, not tested compatibility claims.
 
 1. **[OpenEnv](https://github.com/openenv/OpenEnv) — highest priority: environment integration.**
    - **Relevance:** typed actions and observations, reset/step/state interfaces, per-session environments, and optional container deployment fit our resettable investigator environment. The original `meta-pytorch/OpenEnv` URL redirects here.
-   - **Use:** build a thin wrapper around `InvestigationEnv`; preserve our evaluator, budgets, and fault isolation. Validate reset behavior and replay the baseline through the client before connecting a trainer.
+   - **Use:** a thin wrapper around `InvestigationEnv` is implemented and validated; use it to collect investigations while preserving our evaluator, budgets, and fault isolation. Connect a trainer after reward experiments.
    - **Boundary:** Gymnasium-style does not mean API-compatible: OpenEnv returns observation objects containing reward and termination rather than our tuple. It still needs a separate training framework. See [the first-environment guide](https://openenv.github.io/OpenEnv/main/guides/first-environment).
 
 2. **[Prime Intellect Verifiers](https://github.com/PrimeIntellect-ai/verifiers) — high priority: LLM tasks and verifiable scoring.**
@@ -95,7 +108,7 @@
    - **Use:** study its rollout handling and compare fixed versus increasing investigation horizons once we have an LLM policy and enough varied incidents.
    - **Boundary:** its documented setup uses CUDA and a modified verl stack. Defer adoption until we have a specific training question; it is an alternative to evaluate alongside Agent Lightning, not another required layer.
 
-- **Decision:** retain the local simulator and independent evaluator. First prototype OpenEnv integration, borrow Verifiers/AppWorld design ideas, and select one LLM training stack later. A standard Gymnasium wrapper remains a separate option for DQN/PPO comparisons.
+- **Decision:** retain the local simulator and independent evaluator, using the verified OpenEnv wrapper for integration. Borrow Verifiers/AppWorld design ideas and select one LLM training stack later. A standard Gymnasium wrapper remains a separate option for DQN/PPO comparisons.
 
 ## Run the first experiment
 
@@ -104,24 +117,35 @@
   - LLM comparison: `python3 -m experiments_RL.Case_ServiceDesk.Agent_System.llm_demo` (uses DeepInfra API credits).
   - Export trajectories: add `--output /tmp/service-desk-trajectories.json`.
   - Tests: `python3 -m unittest experiments_RL.Case_ServiceDesk.Agent_System.test_system experiments_RL.Case_ServiceDesk.Agent_System.test_llm -v`
+- For OpenEnv, activate the separate integration virtual environment using the [setup instructions](../Case_ServiceDesk/Agent_System/openenv_service_desk/README.md), then run:
+  - Scripted parity: `python -m experiments_RL.Case_ServiceDesk.Agent_System.openenv_service_desk.demo`
+  - LLM smoke test: add `--policy llm --fault identity_mapping` (uses DeepInfra API credits).
+  - Wrapper tests: `python -m unittest experiments_RL.Case_ServiceDesk.Agent_System.openenv_service_desk.test_wrapper -v`
 
 ## Action plan
 
 - **Environment design:** build a resettable faulty application and investigation tools.
-  - **Done:** local application, four faults, reset/step actions, independent verification, and an end-to-end scripted baseline.
-  - **Reviewed:** the five projects above for design and integration choices; runtime exploration is pending.
-  - **Next:** prototype an OpenEnv wrapper and check that baseline outcomes, costs, and resets match the local environment; strengthen state-change checks using AppWorld's design.
+  - **Done:** local application, four faults, investigation tools, independent verification, both baseline policies, and an OpenEnv wrapper with parity/isolation tests and a live LLM smoke test.
+  - **Reviewed:** all five projects above; OpenEnv runtime exploration is complete for this local prototype.
+  - **Next:** strengthen state-change checks using AppWorld's design as we expand scenarios.
 - **Experience and rewards:** record investigation trajectories; compare diagnosis and verified-repair rewards.
   - **Started:** scripted and LLM trajectory export, action costs, and an initial diagnosis/repair reward.
   - **Next:** generate varied successful and failed investigations; separate outcome measures from reward timing and compare sparse versus dense feedback using the same evaluator. Use Verifiers as a scoring-design reference.
 - **Adaptive decisions:** compare rules, bandits for limited choices, DQN, and PPO.
-  - **Baseline done; learning planned:** define numeric observations and action encoding for DQN/PPO. Use comparable information and budgets; measure success, cost, and variation across seeds.
+  - **Done — scripted investigator:** rules diagnose and repair the four known fault families; serves as the comparison baseline.
+  - **To do — contextual-bandit investigator:** learn limited choices, such as selecting the next diagnostic test; evaluate its limitations on multi-step investigations.
+  - **To do — DQN and PPO investigators:** define numeric observations and action encoding, then train policies to select investigation actions from episode rewards.
+  - Compare policies using comparable information and budgets; measure diagnosis accuracy, verified repair success, cost, and variation across seeds.
 - **Agentic RL:** optimize an LLM investigator's multi-turn tool use.
-  - **Fixed LLM baseline done:** live four-fault evaluation passes for seed 7. Next expand the evaluation across seeds and controls, inspect failure patterns, and compare a learned controller and LLM policy training as feasible.
+  - **Done — fixed LLM investigator:** live four-fault evaluation passes for seed 7; the OpenEnv identity-fault smoke test also passes. No model weights are updated.
+  - **Next — expand baseline evaluation:** test more seeds and healthy controls, inspect failed or inefficient investigations, and identify a concrete behavior to improve.
+  - **To do — LLM with a learned controller:** train tool-selection, delegation, or stopping decisions while keeping the LLM weights fixed.
+  - **To do — RL-trained LLM investigator:** optimize model weights from multi-turn investigation rewards, subject to available training resources and trainable model access.
   - Evaluate Agent Lightning for retaining the investigator's tool loop; use AgentGym-RL as an alternative and a reference for multi-turn training. Choose one training stack after a small integration experiment.
 - **Robustness:** hold out fault mechanisms, application variants, and misleading evidence.
   - **Planned:** add genuinely unseen mechanisms and variants; ID changes alone do not establish generalization. Test changing conditions, explanation support, and reward hacking.
 - **Causal RL:** test interventions against known injected mechanisms.
   - **Planned:** compare targeted repairs with matched no-repair controls and check whether causal evidence improves decisions.
 - **Multi-agent RL:** introduce specialist investigators, delegation, and evidence sharing.
-  - **Planned:** begin with fixed specialist policies, then explore cooperation, competition, trust, and reputation with learning agents.
+  - **To do — specialist investigators:** introduce identity, policy, and integration specialists with fixed policies first; evaluate delegation and evidence sharing.
+  - **To do — learning specialists:** explore cooperation, competition, trust, and reputation. These are experiments to compare, not a requirement to deploy every investigator together.

@@ -1,4 +1,4 @@
-"""Budgeted reset/step environment. This is not yet a Gymnasium/OpenEnv adapter."""
+"""Core budgeted reset/step environment; optional OpenEnv wrapper lives separately."""
 
 from copy import deepcopy
 import inspect

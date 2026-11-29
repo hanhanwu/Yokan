@@ -69,7 +69,7 @@ initial = env.reset(seed=7)  # Evaluator selects a fault; policy receives no lab
 observation, reward, done, info = env.step({"tool": "inspect", "artifact": "trace"})
 ```
 
-The API resembles an RL loop but is not yet a Gymnasium or OpenEnv adapter.
+The local API resembles an RL loop. An optional [OpenEnv wrapper](openenv_service_desk/README.md) now exposes the same actions over a local WebSocket server, with scripted parity checks and LLM support. Install its separate requirements to use it; the local demos keep their existing setup. A Gymnasium adapter is not implemented.
 
 | Action | Arguments | Cost | Result |
 | --- | --- | ---: | --- |
@@ -100,7 +100,7 @@ Diagnosis and repair rewards are separate. Evidence references are checked for e
 - The baseline has rules for the known fault families. Passing them establishes environment behavior, not learned generalization.
 - Fault labels and evaluators are excluded from policy observations. Local Python internals are not a security boundary; future external agents need isolated tool access.
 - Regression checks are independent of repairable configuration, but the synthetic suite is small and visible. Passing it does not establish production reliability or eliminate reward hacking.
-- Next: evaluate LLM trajectories and weaknesses, prototype an OpenEnv wrapper, then compare reward designs and learning algorithms. Add MCP, unseen mechanisms, causal experiments, and specialist agents in later stages.
+- Next: use the OpenEnv wrapper to collect varied investigations, evaluate LLM weaknesses, and compare reward designs and learning algorithms. Add MCP, unseen mechanisms, causal experiments, and specialist agents in later stages.
 
 ## Files
 
@@ -112,3 +112,5 @@ Diagnosis and repair rewards are separate. Evidence references are checked for e
 - `llm_demo.py`: live LLM evaluation and scripted comparison.
 - `test_system.py`: behavioral and episode-control checks.
 - `test_llm.py`: offline model-loop, transport, and configuration checks.
+- `openenv_service_desk/`: optional typed OpenEnv environment, client, local server, demos, and parity/isolation tests.
+- `requirements-openenv.txt`: pinned optional OpenEnv dependency.
