@@ -1,5 +1,16 @@
 # RL for enterprise agent reliability
 
+## Resume here
+
+- **Last updated:** November 28, 2026. This file is the project handoff; read it before continuing, then inspect the relevant source and current git changes.
+- **Current milestone:** the synthetic service-desk application, scripted investigator, fixed LLM investigator, independent evaluator, and local OpenEnv wrapper are implemented. No RL policy has been trained.
+- **Next milestone:** experience generation and reward design. Build a batch experiment runner for scripted and fixed LLM investigations, covering all four faults plus healthy controls across several seeds.
+  - Suggested initial seeds: 0, 7, and 19. Record diagnosis, verified repair success, action cost, model calls, invalid replies, token usage, and provider errors separately.
+  - Preserve per-episode trajectories and produce a readable comparison summary. Keep provider failures separate from investigation failures, and keep fault labels outside model inputs.
+  - Then compare reward definitions against the same independent outcome metrics. Rescoring fixed-policy trajectories helps inspect incentives; showing that rewards improve behavior requires training a policy later.
+- **Working style:** the user wants the full practical workflow and explanations as needed, rather than a long prerequisite course. Keep documentation brief, use bullets/subpoints, and preserve the investigator table and simple diagram.
+- **Scope of this update:** documentation only. Batch evaluation and reward comparisons are not implemented yet; the results below are previous validated runs.
+
 ## Goals
 
 - Learn the full RL workflow through practical experiments, building the judgment to apply RL in future work.
@@ -21,10 +32,60 @@
   - Use independent checks to reject repairs that hide errors or bypass the intended task.
 - Treat MCP and other agents as possible application components, rather than requirements for the initial environment.
 
+## Investigators
+
+| Investigator | How it chooses its next action | Status |
+| --- | --- | --- |
+| **Scripted rules** | Follows rules we wrote for known failure patterns | Implemented |
+| **Fixed LLM** | Uses the model to interpret evidence and choose actions; no training | Implemented |
+| **Contextual bandit** | Learns limited choices, such as which diagnostic test to run | Planned |
+| **DQN / PPO policy** | Learns investigation decisions from episode rewards | Planned |
+| **LLM with a learned controller** | A learned policy guides choices such as tools or stopping | Planned comparison |
+| **RL-trained LLM** | Updates model weights from investigation experience | Later, depending on training resources |
+| **Specialist agents** | Multiple investigators delegate and share evidence | Final multi-agent stage |
+
+- These are alternatives to compare on the same environment; specialist cooperation is a later experiment.
+
+## How the system works together
+
+- **Investigator:** chooses evidence-gathering, diagnosis, repair, and verification actions.
+- **Our agent environment:** runs the target service-desk application, injects faults, resets scenarios, executes investigation actions, and calculates costs/rewards.
+- **Independent evaluator:** checks actual permissions against authoritative requests and directory records, and runs repair regressions. The environment separately grades diagnosis against the hidden injected fault label.
+- **OpenEnv:** validates and transports actions and responses, and manages separate environment sessions. It does not decide actions, define correctness, or train policies.
+- **Training systems (planned):** use experience and rewards to update a policy or trainable model, then evaluate the updated investigator on held-out scenarios.
+
+```mermaid
+flowchart TB
+    I["Investigator 1 ... Investigator N"]
+    O["OpenEnv"]
+    E["Our agent environment"]
+    V["Independent evaluator"]
+    T["Training system 1 ... Training system N (planned)"]
+
+    I <-->|Actions / feedback| O
+    O <-->|Actions / feedback| E
+    E <-->|Checks / results| V
+    I -.->|Experience and rewards| T
+    T -.->|Policy updates| I
+```
+
+- **Solid arrows:** investigators act through OpenEnv; our environment executes the service-desk workflow and calls the independent evaluator. Evidence, rewards, and results return along the same path.
+- **Dashed arrows:** future training systems use recorded experience to update investigators. The 1 ... N labels indicate multiple alternatives; each investigation uses its own session.
+- Separate sessions have independent mutable state, but the local prototype is not a security sandbox. Ground-truth labels and evaluator internals stay outside the model conversation; investigators receive tool evidence and verification results.
+
+## Why use OpenEnv here?
+
+- **Reuse one interface:** connect multiple investigators and compatible training systems to the same environment without rewriting the application or evaluator for each experiment. Each training system may still need its own adapter.
+- **Separate execution:** investigators and environments can run in different processes or machines through the client/server connection.
+- **Manage sessions:** parallel investigations can have independent resets, repairs, evidence, and budgets; typed schemas validate action formats.
+- **Preserve behavior:** parity tests confirm that our wrapper returns the same observations, rewards, and outcomes as direct Python calls on tested scenarios.
+- **Without OpenEnv:** both investigators, the evaluator, and future RL training can still use our Python environment directly. This is simpler locally; we would build connection and session-management code ourselves when needed.
+- **Tradeoff:** OpenEnv adds dependencies, setup, and communication overhead. Its benefit is reusable integration, not improved diagnoses or automatic learning.
+
 ## Implemented: service-desk environment and baseline
 
 - Code and instructions: [`Case_ServiceDesk/Agent_System`](../Case_ServiceDesk/Agent_System/README.md).
-  - Standard-library Python implementation; runs locally without an LLM, MCP server, or enterprise credentials.
+  - The core simulator and scripted demo use only the Python standard library. The LLM investigator needs DeepInfra credentials; the optional OpenEnv integration has separate dependencies.
 - **Target application:** a deterministic agent resolves identity, checks eligibility and approval, grants access with retry, verifies permissions, and updates a ticket.
   - **Incorrect identity mapping:** resolves the requester to another employee's ID, granting access to the wrong person.
   - **Incorrect role mapping:** grants viewer access when the request requires editor access.
@@ -43,12 +104,33 @@
 - **OpenEnv wrapper:** optional [local server and typed client](../Case_ServiceDesk/Agent_System/openenv_service_desk/README.md), pinned to OpenEnv 0.15.0 in a separate virtual environment.
   - Both investigators use the same actions through a WebSocket connection; the application and evaluator logic are unchanged.
   - Public session state contains only progress. Fault selection stays in the experiment harness; selected labels and evaluator internals are not exposed through client tools.
-- **Validation:** 26 automated tests pass without model API calls: 12 environment/baseline, seven LLM-loop/transport, and seven OpenEnv tests.
+- **Last verified:** 26 automated tests passed without model API calls: 12 environment/baseline, seven LLM-loop/transport, and seven OpenEnv tests.
   - Scripted coverage includes all four faults and a healthy control across 10 seeds.
   - The four-fault demo succeeds at cost 9 per investigation under the initial illustrative cost model.
   - The live LLM result below covers one seed; no RL-trained policy or generalization result exists yet.
 - **Current limits:** local simulator and OpenEnv transport are implemented; Gymnasium adaptation, MCP, container deployment, and RL training remain future work.
   - Evidence references are validated for existence; explanation quality is not graded yet.
+
+## Source map and experiment rules
+
+| File or directory | Responsibility |
+| --- | --- |
+| [`application.py`](../Case_ServiceDesk/Agent_System/application.py) | Scenario generation, target application, runtime traces, `evaluate_run()`, and `verify_repair()` |
+| [`environment.py`](../Case_ServiceDesk/Agent_System/environment.py) | Investigation actions, reset, budget, initial reward, hidden diagnosis grading, and trajectory recording |
+| [`investigator.py`](../Case_ServiceDesk/Agent_System/investigator.py) | Scripted baseline |
+| [`llm_investigator.py`](../Case_ServiceDesk/Agent_System/llm_investigator.py) | DeepInfra transport, dotenv loading, JSON action protocol, and bounded LLM loop |
+| [`demo.py`](../Case_ServiceDesk/Agent_System/demo.py), [`llm_demo.py`](../Case_ServiceDesk/Agent_System/llm_demo.py) | Existing single-seed demos and JSON reports |
+| [`openenv_service_desk/`](../Case_ServiceDesk/Agent_System/openenv_service_desk/README.md) | Typed wrapper, client bridge, temporary local server, demo, and integration tests |
+| [`test_system.py`](../Case_ServiceDesk/Agent_System/test_system.py), [`test_llm.py`](../Case_ServiceDesk/Agent_System/test_llm.py) | Core behavior and offline LLM checks |
+
+- **Seed meaning:** controls scenario IDs and workspace, plus fault selection when no fault is explicitly chosen. Explicit four-fault runs keep fault mechanisms fixed across seeds. Simulator seeds do not guarantee deterministic hosted LLM responses.
+- **Trace meaning:** ordered tool calls, arguments, and results from the target application's execution. The investigator's actions are recorded separately in its trajectory.
+- **Reset/repair meaning:** reset restores the injected fault and clean data. Repair changes predefined configuration; reproduce and verify run fresh requests. This does not clean up incorrect grants in a live system.
+- **Independent evaluation:** expected access comes from canonical directory/request data, not the target agent's mappings or success messages. Verification covers the incident plus 12 employee/approval/role cases. Diagnosis is scored separately using the injected label.
+- **Initial reward:** `-0.05 × action cost`, plus `+1` at submission for a correct diagnosis with existing evidence references, plus `+3` for explicitly verified recovery after the latest repair. Overall success requires both diagnosis and recovery.
+  - These rewards have not been compared with alternatives. An evidence ID's existence does not establish that the explanation is supported.
+- **Keep comparisons interpretable:** hold scenarios, available information, action budgets, and independent outcome checks comparable. ID variation is not an unseen failure mechanism.
+- **Credentials and artifacts:** read root `.env` settings without printing credentials. Generated `runs/` files and `.venv-openenv/` are git-ignored and may be missing in a fresh checkout; recreate them using the commands below. Use distinct `--output` paths to preserve previous reports.
 
 ## First LLM evaluation
 
@@ -90,7 +172,7 @@
 
 2. **[Prime Intellect Verifiers](https://github.com/PrimeIntellect-ai/verifiers) — high priority: LLM tasks and verifiable scoring.**
    - **Relevance:** defines LLM training/evaluation environments and integrates with Prime's training ecosystem. Its task/environment separation and deterministic verification options are useful for diagnosis and repair scoring.
-   - **Use:** study how to represent one incident as a task with tools, metrics, and rewards; keep diagnosis accuracy, repair success, and cost separately measurable. Consider an adapter when adding the LLM investigator.
+   - **Use:** study how to represent one incident as a task with tools, metrics, and rewards; keep diagnosis accuracy, repair success, and cost separately measurable. Consider an adapter if we choose its LLM training/evaluation stack.
    - **Boundary:** complements or overlaps OpenEnv depending on the chosen training stack; we do not need both immediately. Check the current v1 interfaces rather than copying older tutorials. See [environment and isolated-verification documentation](https://github.com/PrimeIntellect-ai/verifiers/blob/main/docs/v1/env.md).
 
 3. **[Microsoft Agent Lightning](https://github.com/microsoft/agent-lightning) — high relevance later: training an existing LLM investigator.**
@@ -105,12 +187,12 @@
 
 5. **[AgentGym-RL](https://github.com/WooooDyy/AgentGym-RL) — relevant later: multi-turn training methods.**
    - **Relevance:** separates environments, agents, and training; supports PPO/GRPO and other methods. ScalingInter-RL progressively increases the number of interaction turns during training.
-   - **Use:** study its rollout handling and compare fixed versus increasing investigation horizons once we have an LLM policy and enough varied incidents.
+   - **Use:** study its rollout handling and compare fixed versus increasing investigation horizons once we have a trainable LLM policy and enough varied incidents.
    - **Boundary:** its documented setup uses CUDA and a modified verl stack. Defer adoption until we have a specific training question; it is an alternative to evaluate alongside Agent Lightning, not another required layer.
 
 - **Decision:** retain the local simulator and independent evaluator, using the verified OpenEnv wrapper for integration. Borrow Verifiers/AppWorld design ideas and select one LLM training stack later. A standard Gymnasium wrapper remains a separate option for DQN/PPO comparisons.
 
-## Run the first experiment
+## Run and verify
 
 - From the repository root:
   - Demo: `python3 -m experiments_RL.Case_ServiceDesk.Agent_System.demo`
@@ -121,6 +203,13 @@
   - Scripted parity: `python -m experiments_RL.Case_ServiceDesk.Agent_System.openenv_service_desk.demo`
   - LLM smoke test: add `--policy llm --fault identity_mapping` (uses DeepInfra API credits).
   - Wrapper tests: `python -m unittest experiments_RL.Case_ServiceDesk.Agent_System.openenv_service_desk.test_wrapper -v`
+- Full 26-test suite with the integration environment active:
+  - `python -m unittest experiments_RL.Case_ServiceDesk.Agent_System.test_system experiments_RL.Case_ServiceDesk.Agent_System.test_llm experiments_RL.Case_ServiceDesk.Agent_System.openenv_service_desk.test_wrapper -v`
+- Setup reminders:
+  - If missing, create `.venv-openenv` under `Case_ServiceDesk/Agent_System` and install `requirements-openenv.txt` there; OpenEnv is pinned to 0.15.0. Full commands are in the linked setup instructions.
+  - LLM demos read `deepinfra_api_key` (or `DEEPINFRA_API_KEY`) and `LLM_MODEL` from the root `.env` or process environment. They incur provider usage; offline tests do not.
+  - OpenEnv integration tests bind temporary loopback ports. Restricted execution environments may require network permission even though the tests make no external API calls.
+  - DeepInfra transport keeps TLS verification enabled, with `/etc/ssl/cert.pem` as a fallback when macOS Python lacks its default CA file.
 
 ## Action plan
 
