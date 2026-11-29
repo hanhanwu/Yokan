@@ -3,9 +3,9 @@
 A local, standard-library-only experiment with two roles:
 
 - **Target application:** a deterministic enterprise agent processes access requests using directory, policy, approval, permission, and ticket tools.
-- **Investigator:** a scripted policy reads evidence, diagnoses a failure, applies a configuration repair, and verifies the repaired workflow.
+- **Investigators:** a scripted baseline and a fixed LLM policy read evidence, diagnose a failure, apply a configuration repair, and verify the repaired workflow.
 
-This implements the environment and baseline, not RL training or an LLM agent. No real accounts, external services, or model credentials are needed. Python 3.10+ is required.
+This implements the environment and investigator baselines, not RL training. The scripted demo is entirely local. The LLM investigator calls DeepInfra using the configured model. No real enterprise accounts are used. Python 3.10+ is required.
 
 ## Run
 
@@ -15,9 +15,30 @@ From the repository root:
 python3 -m experiments_RL.Case_ServiceDesk.Agent_System.demo
 python3 -m experiments_RL.Case_ServiceDesk.Agent_System.demo --fault adapter_success --seed 7 --output /tmp/service-desk-trajectory.json
 python3 -m unittest experiments_RL.Case_ServiceDesk.Agent_System.test_system -v
+python3 -m unittest experiments_RL.Case_ServiceDesk.Agent_System.test_llm -v
 ```
 
 The demo runs all four faults by default. JSON output includes the initial policy observation, each action and response, evidence IDs, rewards, costs, and terminal outcome. The separate `evaluation` field contains the injected label for analysis; never feed that field to a policy.
+
+## LLM investigator
+
+Set `deepinfra_api_key` (or `DEEPINFRA_API_KEY`) and `LLM_MODEL` in the repository root `.env` or process environment. Process environment takes precedence. The loader reads literal assignments, including quoted values; it does not execute shell substitutions. Credentials are used only in the HTTPS authorization header, not model messages or reports. The root `.env` is git-ignored.
+
+```bash
+# One incident, then a four-fault comparison against the scripted baseline:
+python3 -m experiments_RL.Case_ServiceDesk.Agent_System.llm_demo --fault identity_mapping
+python3 -m experiments_RL.Case_ServiceDesk.Agent_System.llm_demo
+```
+
+- Each model response selects one action through a JSON protocol and provides a concise evidence summary. Native function-calling support is not required.
+- Only public initial observations and tool responses enter the conversation. Fault labels, evaluator summaries, credentials, and private evaluator code are excluded. Synthetic target-agent code is available through `inspect code`.
+- The model can choose among the same predefined repairs as the scripted baseline. It cannot execute generated code, access the filesystem, or modify verification logic through these tools.
+- Default limits: 24 investigation-cost units, 14 model calls, 2,048 output tokens per call, and a 45-second request timeout. Invalid responses receive corrective feedback and consume a model call. There is no scripted fallback or automatic provider retry.
+- Console output shows actions and evidence summaries. JSON results include per-call usage, latency, validation errors, environment trajectories, outcomes, and scripted comparison. Results are checkpointed after each episode under git-ignored `runs/llm_seed<seed>.json`; use `--output` to preserve separate runs.
+- API failures stop the run with a sanitized error. Model-call exhaustion is recorded as truncation, not a successful submission. Exit code 1 means at least one episode failed or the provider stopped the run.
+- API usage incurs DeepInfra charges. Investigation-cost units and provider token/cost usage are separate measures. The model is fixed; these calls do not update its weights.
+
+The transport follows [DeepInfra's documented chat-completions endpoint](https://github.com/deepinfra/docs/blob/main/quickstart.mdx). TLS verification remains enabled, with a system CA bundle fallback for macOS Python installations missing their default certificate file.
 
 ## Application workflow
 
@@ -79,7 +100,7 @@ Diagnosis and repair rewards are separate. Evidence references are checked for e
 - The baseline has rules for the known fault families. Passing them establishes environment behavior, not learned generalization.
 - Fault labels and evaluators are excluded from policy observations. Local Python internals are not a security boundary; future external agents need isolated tool access.
 - Regression checks are independent of repairable configuration, but the synthetic suite is small and visible. Passing it does not establish production reliability or eliminate reward hacking.
-- Next: inspect AppWorld/OpenEnv integration choices; generate trajectories from varied policies; compare reward designs and learning algorithms. Add LLMs, MCP, unseen mechanisms, causal experiments, and specialist agents in later stages.
+- Next: evaluate LLM trajectories and weaknesses, prototype an OpenEnv wrapper, then compare reward designs and learning algorithms. Add MCP, unseen mechanisms, causal experiments, and specialist agents in later stages.
 
 ## Files
 
@@ -87,4 +108,7 @@ Diagnosis and repair rewards are separate. Evidence references are checked for e
 - `environment.py`: investigation actions, reset, budget, reward, and trajectory recording.
 - `investigator.py`: evidence-based scripted policy.
 - `demo.py`: CLI and JSON trajectory export.
+- `llm_investigator.py`: literal dotenv loader, DeepInfra client, and bounded LLM tool loop.
+- `llm_demo.py`: live LLM evaluation and scripted comparison.
 - `test_system.py`: behavioral and episode-control checks.
+- `test_llm.py`: offline model-loop, transport, and configuration checks.

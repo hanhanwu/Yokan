@@ -37,11 +37,33 @@
 - **Scripted investigator:** infers the known fault from evidence, applies one repair, reruns the task, and verifies recovery.
   - Verification checks the incident plus 12 combinations of employee, approval, and role, including denied requests and unexpected grants.
   - Repairs are verified on clean replay; live cleanup and arbitrary source-code patches are future work.
-- **Validation:** 12 automated tests pass, including all four faults and a healthy control across 10 seeds.
+- **Fixed LLM investigator:** uses DeepInfra with `deepinfra_api_key` and `LLM_MODEL` from the root `.env` or process environment.
+  - Chooses investigation actions through JSON; receives only public observations and tool results. Credentials and selected fault labels are excluded from model input.
+  - Records actions, concise evidence summaries, usage, latency, and invalid responses. Limits model calls and investigation cost; no scripted fallback or model-weight updates.
+- **Validation:** 19 offline tests pass: 12 environment/baseline tests and seven LLM-loop/transport tests.
+  - Scripted coverage includes all four faults and a healthy control across 10 seeds.
   - The four-fault demo succeeds at cost 9 per investigation under the initial illustrative cost model.
-  - This validates the environment and known-fault baseline; no learned policy or generalization result exists yet.
+  - The live LLM result below covers one seed; no RL-trained policy or generalization result exists yet.
 - **Current limits:** custom `reset`/`step` API; no Gymnasium, OpenEnv, or LLM training integration yet.
   - Evidence references are validated for existence; explanation quality is not graded yet.
+
+## First LLM evaluation
+
+- **Model:** `deepseek-ai/DeepSeek-V4.1-Flash-1017`; seed 7; budget 24; maximum 14 model calls per incident.
+- **Results:** all four diagnoses and repairs passed the independent evaluator.
+
+| Fault | LLM calls | LLM action cost | Scripted action cost | Invalid LLM replies |
+| --- | ---: | ---: | ---: | ---: |
+| Incorrect identity mapping | 10 | 14 | 9 | 1 |
+| Incorrect role mapping | 6 | 8 | 9 | 0 |
+| Misleading adapter success | 7 | 10 | 9 | 0 |
+| Premature ticket closure | 8 | 10 | 9 | 1 |
+
+- **What we learned:** the model selected a targeted repair in each case, but spent extra calls inspecting code/configuration and recovered from two malformed replies.
+  - In the identity case, it initially claimed the mapping matched the directory before inspecting that directory; verification failures prompted the missing check.
+  - The role case skipped a separate reproduction action because verification already performs clean replay. Its lower cost reflects that choice, not evidence of an RL improvement.
+- **Artifacts:** [`llm_seed7.json`](../Case_ServiceDesk/Agent_System/runs/llm_seed7.json) contains full results and trajectories; generated runs are git-ignored.
+  - Investigation-cost units are separate from provider token usage and estimated charges. This small known-fault test does not establish generalization or explanation quality.
 
 ## Open Sources Inspection
 
@@ -60,8 +82,8 @@
 
 3. **[Microsoft Agent Lightning](https://github.com/microsoft/agent-lightning) — high relevance later: training an existing LLM investigator.**
    - **Relevance:** its v1 architecture separates a model API gateway, rollout controller, and trainer, allowing an agent to retain its tool loop while model calls and rewards become training data.
-   - **Use:** once an LLM investigator works, evaluate routing its model calls through the gateway and reporting our independently computed repair reward; pilot a complete rollout before training.
-   - **Boundary:** our scripted policy has no model calls to optimize. The documented trainer uses verl/vLLM and a GPU stack; gateway compatibility does not imply that arbitrary hosted model weights can be trained. See [architecture basics](https://microsoft.github.io/agent-lightning/stable/05-basics/).
+   - **Use:** evaluate routing the LLM investigator's model calls through the gateway and reporting our independently computed repair reward; pilot a complete rollout before training.
+   - **Boundary:** DeepInfra inference is currently a fixed-model baseline. The documented trainer uses verl/vLLM and a GPU stack; gateway compatibility does not imply that arbitrary hosted model weights can be trained. See [architecture basics](https://microsoft.github.io/agent-lightning/stable/05-basics/).
 
 4. **[AppWorld](https://github.com/StonyBrookNLP/appworld) — useful now as a design reference; later as another task domain.**
    - **Relevance:** realistic app/API tasks and executable outcome checks show how to evaluate changed application state. Its evaluator compares starting and ending databases and runs task-specific checks.
@@ -79,8 +101,9 @@
 
 - From the repository root:
   - Demo: `python3 -m experiments_RL.Case_ServiceDesk.Agent_System.demo`
+  - LLM comparison: `python3 -m experiments_RL.Case_ServiceDesk.Agent_System.llm_demo` (uses DeepInfra API credits).
   - Export trajectories: add `--output /tmp/service-desk-trajectories.json`.
-  - Tests: `python3 -m unittest experiments_RL.Case_ServiceDesk.Agent_System.test_system -v`
+  - Tests: `python3 -m unittest experiments_RL.Case_ServiceDesk.Agent_System.test_system experiments_RL.Case_ServiceDesk.Agent_System.test_llm -v`
 
 ## Action plan
 
@@ -89,12 +112,12 @@
   - **Reviewed:** the five projects above for design and integration choices; runtime exploration is pending.
   - **Next:** prototype an OpenEnv wrapper and check that baseline outcomes, costs, and resets match the local environment; strengthen state-change checks using AppWorld's design.
 - **Experience and rewards:** record investigation trajectories; compare diagnosis and verified-repair rewards.
-  - **Started:** trajectory export, action costs, and an initial diagnosis/repair reward.
+  - **Started:** scripted and LLM trajectory export, action costs, and an initial diagnosis/repair reward.
   - **Next:** generate varied successful and failed investigations; separate outcome measures from reward timing and compare sparse versus dense feedback using the same evaluator. Use Verifiers as a scoring-design reference.
 - **Adaptive decisions:** compare rules, bandits for limited choices, DQN, and PPO.
   - **Baseline done; learning planned:** define numeric observations and action encoding for DQN/PPO. Use comparable information and budgets; measure success, cost, and variation across seeds.
 - **Agentic RL:** optimize an LLM investigator's multi-turn tool use.
-  - **Planned:** add a fixed LLM investigator first; compare a learned controller and LLM policy training as feasible.
+  - **Fixed LLM baseline done:** live four-fault evaluation passes for seed 7. Next expand the evaluation across seeds and controls, inspect failure patterns, and compare a learned controller and LLM policy training as feasible.
   - Evaluate Agent Lightning for retaining the investigator's tool loop; use AgentGym-RL as an alternative and a reference for multi-turn training. Choose one training stack after a small integration experiment.
 - **Robustness:** hold out fault mechanisms, application variants, and misleading evidence.
   - **Planned:** add genuinely unseen mechanisms and variants; ID changes alone do not establish generalization. Test changing conditions, explanation support, and reward hacking.
