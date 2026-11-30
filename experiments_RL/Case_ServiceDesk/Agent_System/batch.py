@@ -13,29 +13,29 @@ from .application import FAULTS, ServiceDeskAgent, evaluate_run, verify_repair
 from .environment import InvestigationEnv, REPAIRS
 from .investigator import investigate
 from .llm_investigator import DeepInfraClient, investigate_llm
-from .rewards import score_episode
+from .rewards import REWARD_NAMES, score_episode
 
 
 @contextmanager
-def session(transport, budget, fault):
+def session(transport, budget, fault, variant="standard"):
     if transport == "direct":
         yield InvestigationEnv(budget)
     else:
         from .openenv_service_desk.client import InvestigatorBridge, ServiceDeskClient
         from .openenv_service_desk.runtime import local_server
-        with local_server(budget=budget, fault=fault) as url:
+        with local_server(budget=budget, fault=fault, variant=variant) as url:
             with ServiceDeskClient(base_url=url).sync() as client:
                 yield InvestigatorBridge(client)
 
 
-def evaluate_episode(seed, fault, budget, initial, detail, policy, elapsed):
+def evaluate_episode(seed, fault, budget, initial, detail, policy, elapsed, variant="standard"):
     """Evaluator-only replay grades even partial episodes; checks transport parity.
 
     No new feedback is sent to the policy. Replay uses the same independent
     verifier as submission and includes actual state and last-verification status.
     """
     env = InvestigationEnv(budget)
-    assert env.reset(seed, fault) == initial, "Reset parity failed"
+    assert env.reset(seed, fault, variant) == initial, "Reset parity failed"
     for step in detail["trajectory"]:
         env.step(step["action"])
     assert env.trajectory() == detail["trajectory"], "Trajectory parity failed"
@@ -159,7 +159,7 @@ def summarize(episodes):
                       if any(r["metrics"]["usage"][key] is not None for r in rows) else None
                       for key in ("prompt_tokens", "completion_tokens", "total_tokens", "estimated_cost")},
             "mean_scores": {key: sum(r["scores"][key] for r in valid) / count if count else None
-                            for key in ("current", "success_only", "gated_cost", "dense_naive")},
+                            for key in REWARD_NAMES if all(key in r["scores"] for r in valid)},
         }
     return result
 
@@ -178,11 +178,12 @@ def write_report(path, report):
         cost = row["mean_action_cost"]
         lines.append(f"| {policy} | {row['evaluable']} | {row['successes']} | {row['correct_diagnoses']} | "
                      f"{row['verified_recoveries']} | {cost if cost is not None else 'NA'} | {row['attempted_calls']} | {row['invalid_replies']} |")
-    lines += ["", "| Episode | Success | Cost | Calls | Invalid | Current | Success only | Gated cost | Naive dense |",
-              "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"]
+    candidates = [key for key in REWARD_NAMES if all(key in row["scores"] for row in report["episodes"])]
+    lines += ["", "| Episode | Success | Cost | Calls | Invalid | " + " | ".join(candidates) + " |",
+              "| --- | ---: | ---: | ---: | ---: | " + " | ".join("---:" for _ in candidates) + " |"]
     for row in report["episodes"]:
         m = row["metrics"]
-        scores = [f"{value:.2f}" if value is not None else "censored" for value in row["scores"].values()]
+        scores = [f"{row['scores'][key]:.2f}" if row['scores'][key] is not None else "censored" for key in candidates]
         lines.append(f"| {row['id']} | {m['success']} | {m['action_cost']} | {m['completed_calls']} | {m['invalid_replies']} | " + " | ".join(scores) + " |")
     path.with_suffix(".md").write_text("\n".join(lines) + "\n")
 

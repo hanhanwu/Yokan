@@ -30,8 +30,8 @@ class InvestigationEnv:
         self.budget = budget
         self._scenario = None
 
-    def reset(self, seed=0, fault=None):
-        self._scenario = make_scenario(seed, fault)
+    def reset(self, seed=0, fault=None, variant="standard"):
+        self._scenario = make_scenario(seed, fault, variant)
         self._config = deepcopy(self._scenario.config)
         self._run = ServiceDeskAgent(self._scenario, self._config).process()
         self._remaining = self.budget

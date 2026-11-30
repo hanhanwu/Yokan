@@ -42,6 +42,8 @@ python -m experiments_RL.Case_ServiceDesk.Agent_System.openenv_service_desk.serv
 
 It binds only to `127.0.0.1`. Omit `--fault` to select scenarios from the reset seed. The experiment harness selects faults at server construction; reset requests accept only `seed` and `episode_id`.
 
+Controller preparation also supports `--variant standard|alternate_requester|viewer_request|renamed_directory|combined_request|retry_depth` (default `standard`). The harness can pass `variant=` to `local_server()` or `ServiceDeskEnvironment()`; variant selection stays in server construction, outside policy reset requests/public state. Tests cover variant parity and controller direct-tool/LLM handoff using fake completions. No live training is started by the wrapper.
+
 From another terminal with the same environment:
 
 ```python

@@ -8,7 +8,7 @@ from .batch import controlled_episode, evaluate_episode, run_episode, summarize
 from .environment import InvestigationEnv
 from .llm_investigator import ProviderError, investigate_llm
 from .rewards import score_episode
-from .reward_analysis import analyze
+from .reward_analysis import analyze, compare_batches
 from .test_llm import FakeClient, reply
 
 
@@ -55,6 +55,7 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(row["metrics"]["invalid_replies"], 14)
         self.assertEqual(row["metrics"]["action_cost"], 0)
         self.assertAlmostEqual(row["scores"]["gated_cost"], -1.98)
+        self.assertAlmostEqual(row["scores"]["gated_cost_v2"], -1.28)
         self.assertEqual(row["metrics"]["termination"], "model_call_limit")
 
     def test_replay_detects_inconsistent_saved_trajectory(self):
@@ -104,9 +105,32 @@ class BatchTests(unittest.TestCase):
         probes = [controlled_episode(7, fault, kind) for fault in (*FAULTS, "healthy") for kind in kinds]
         result = analyze({"episodes": []}, {"episodes": probes})
         self.assertEqual(result["ranking_checks"]["gated_cost"]["preferred_higher"], 45)
+        self.assertEqual(result["ranking_checks"]["gated_cost_v2"]["preferred_higher"], 45)
         self.assertEqual(result["ranking_checks"]["success_only"]["ties"], 16)
         self.assertEqual(result["ranking_checks"]["dense_naive"]["reversed"], 5)
         self.assertTrue(all(row["all_success_above_failure"] for row in result["cost_weight_sensitivity"]))
+
+    def test_matched_comparison_measures_earlier_evidence_and_rejects_config_changes(self):
+        finish = {"tool": "finish", "diagnosis": "identity_mapping", "evidence": ["E1"]}
+        trace = {"tool": "inspect", "artifact": "trace"}
+        directory = {"tool": "inspect", "artifact": "directory"}
+        verify = {"tool": "verify"}
+        repair = {"tool": "repair", "name": "use_directory_identity"}
+        old = run_episode(7, "identity_mapping", 24, 14, "llm", "direct",
+                          FakeClient([reply(a) for a in (trace, verify, directory, repair, verify, finish)]))
+        new = run_episode(7, "identity_mapping", 24, 14, "llm", "direct",
+                          FakeClient([reply(a) for a in (directory, trace, repair, verify, finish)]))
+        config = {"model": "offline-test-model", "seeds": [7], "budget": 24,
+                  "max_calls": 14, "transport": "direct", "policy": "llm"}
+        baseline, improved = {**config, "episodes": [old]}, {**config, "episodes": [new]}
+        result = compare_batches(baseline, improved)
+        self.assertEqual(result["aggregate"]["before"]["identity_directory_before_first_verify"], 0)
+        self.assertEqual(result["aggregate"]["after"]["identity_directory_before_first_verify"], 1)
+        self.assertEqual(result["aggregate"]["after"]["successes"], 1)
+        self.assertLess(result["aggregate"]["after"]["mean_action_cost"], result["aggregate"]["before"]["mean_action_cost"])
+        improved["budget"] = 30
+        with self.assertRaisesRegex(ValueError, "budget"):
+            compare_batches(baseline, improved)
 
 
 if __name__ == "__main__":

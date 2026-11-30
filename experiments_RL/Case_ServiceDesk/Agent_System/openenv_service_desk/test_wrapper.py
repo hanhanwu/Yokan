@@ -4,7 +4,8 @@ import unittest
 
 from pydantic import ValidationError
 
-from ..application import FAULTS
+from ..application import FAULTS, SCENARIO_VARIANTS
+from ..controller import investigate_controlled
 from ..environment import InvestigationEnv
 from ..investigator import investigate
 from ..llm_investigator import investigate_llm
@@ -45,6 +46,22 @@ class WrapperTests(unittest.TestCase):
                 InvestigationAction.model_validate(action)
         with self.assertRaises(ValidationError):
             InvestigationReset(seed=7, fault="role_mapping")
+        with self.assertRaises(ValidationError):
+            InvestigationReset(seed=7, variant="retry_depth")
+
+    def test_scenario_variant_parity_without_exposing_selection(self):
+        for variant in SCENARIO_VARIANTS:
+            for fault in (*FAULTS, "healthy"):
+                with self.subTest(variant=variant, fault=fault):
+                    local = InvestigationEnv()
+                    initial = local.reset(19, fault, variant)
+                    investigate(local, initial)
+                    wrapper = ServiceDeskEnvironment(fault=fault, variant=variant)
+                    self.assertEqual(wrapper.reset(seed=19).payload, initial)
+                    for step in local.trajectory():
+                        actual = wrapper.step(InvestigationAction.model_validate(step["action"]))
+                        self.assertEqual(actual.payload, step["observation"])
+                    self.assertNotIn("variant", wrapper.state.model_dump())
 
     def test_public_state_contains_only_progress(self):
         wrapper = ServiceDeskEnvironment(fault="identity_mapping")
@@ -73,6 +90,21 @@ class WrapperTests(unittest.TestCase):
 
 
 class WebSocketTests(unittest.TestCase):
+    def test_controller_direct_tools_and_llm_through_variant_sessions(self):
+        from ..test_controller import ScriptedChoices
+        for variant in ("combined_request", "retry_depth"):
+            model = FakeClient([reply({"tool": "repair", "name": "use_directory_identity"}),
+                                reply({"tool": "finish", "diagnosis": "identity_mapping", "evidence": ["E1", "E2"]})])
+            with self.subTest(variant=variant), local_server(fault="identity_mapping", variant=variant) as url:
+                with ServiceDeskClient(base_url=url).sync() as client:
+                    env = InvestigatorBridge(client)
+                    result = investigate_controlled(env, env.reset(211), model,
+                        ScriptedChoices(["inspect_trace", "inspect_directory", "ask_llm", "verify", "ask_llm"]))
+                    self.assertTrue(result["outcome"]["success"])
+                    self.assertEqual(result["model_calls"], 2)
+                    self.assertAlmostEqual(result["controller_return_v2"], 3.61)
+                    self.assertEqual(client.state().cost, 7)
+
     def test_scripted_full_trajectory_parity_through_real_client(self):
         for fault in (*FAULTS, "healthy"):
             with self.subTest(fault=fault), local_server(fault=fault) as url:

@@ -9,6 +9,8 @@ import random
 
 
 FAULTS = ("identity_mapping", "role_mapping", "adapter_success", "premature_close")
+SCENARIO_VARIANTS = ("standard", "alternate_requester", "viewer_request",
+                     "renamed_directory", "combined_request", "retry_depth")
 
 
 @dataclass
@@ -18,9 +20,13 @@ class Scenario:
     directory: dict
     request: dict
     config: dict
+    variant: str = "standard"
+    backend_failures: int = 1
 
 
-def make_scenario(seed=0, fault=None):
+def make_scenario(seed=0, fault=None, variant="standard"):
+    if variant not in SCENARIO_VARIANTS:
+        raise ValueError(f"Unknown scenario variant: {variant}")
     rng = random.Random(seed)
     fault = rng.choice(FAULTS) if fault is None else fault
     if fault not in (*FAULTS, "healthy"):
@@ -44,15 +50,32 @@ def make_scenario(seed=0, fault=None):
         "check_backend_result": True,
         "close_after_verification": True,
     }
+    if variant in ("alternate_requester", "combined_request"):
+        request["email"] = "blair@example.test"
+    if variant in ("viewer_request", "combined_request"):
+        request["role"] = "viewer"
+    if variant in ("renamed_directory", "combined_request"):
+        # Change input semantics and directory size, not merely numeric IDs.
+        names = {email: f"person.{index}@enterprise.test"
+                 for index, email in enumerate(reversed(directory), 1)}
+        request["email"] = names[request["email"]]
+        directory = {names[email]: record for email, record in reversed(list(directory.items()))}
+        directory["contractor@enterprise.test"] = {"id": f"employee-{10000 + ids[0]}", "eligible": False}
+        directory["auditor@enterprise.test"] = {"id": f"employee-{10000 + ids[1]}", "eligible": True}
+    backend_failures = 2 if variant == "retry_depth" else 1
+    if variant == "retry_depth":
+        config["grant_attempts"] = 3
     if fault == "identity_mapping":
-        config["identity_overrides"][request["email"]] = directory["blair@example.test"]["id"]
+        other = next(record["id"] for email, record in directory.items()
+                     if email != request["email"] and record["eligible"])
+        config["identity_overrides"][request["email"]] = other
     elif fault == "role_mapping":
-        config["role_map"]["editor"] = "viewer"
+        config["role_map"][request["role"]] = "viewer" if request["role"] == "editor" else "editor"
     elif fault == "adapter_success":
         config["check_backend_result"] = False
     elif fault == "premature_close":
         config["close_after_verification"] = False
-    return Scenario(seed, fault, directory, request, config)
+    return Scenario(seed, fault, directory, request, config, variant, backend_failures)
 
 
 @dataclass
@@ -86,9 +109,9 @@ class ServiceDeskAgent:
                          {"employee_id": identity, "eligible": record["eligible"]})
 
     def grant_access(self, run, identity, role, attempt):
-        # Every request has a reproducible transient backend failure on its first
-        # grant attempt. The agent must detect it and retry once.
-        success = attempt > 0
+        # Scenarios can require one or two retries. Both retain enough
+        # configured attempts for healthy recovery.
+        success = attempt >= self.scenario.backend_failures
         args = {"employee_id": identity, "workspace": run.request["workspace"], "role": role}
         result = run.event("permissions.backend_grant", args,
                            {"success": success, "error": None if success else "temporary_unavailable"})
@@ -115,7 +138,7 @@ class ServiceDeskAgent:
             self.close_ticket(run, "completed", "Access request accepted.")
             return run
         role = self.config["role_map"][run.request["role"]]
-        for attempt in range(2):
+        for attempt in range(self.config.get("grant_attempts", 2)):
             if self.grant_access(run, identity["employee_id"], role, attempt):
                 break
         expected = {"employee_id": identity["employee_id"],

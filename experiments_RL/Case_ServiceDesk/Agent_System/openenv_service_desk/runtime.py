@@ -11,11 +11,11 @@ from .server import make_app
 
 
 @contextmanager
-def local_server(budget=24, fault=None):
+def local_server(budget=24, fault=None, variant="standard"):
     listener = socket.socket()
     listener.bind(("127.0.0.1", 0))
     port = listener.getsockname()[1]
-    server = uvicorn.Server(uvicorn.Config(make_app(budget, fault), log_level="error",
+    server = uvicorn.Server(uvicorn.Config(make_app(budget, fault, variant), log_level="error",
                                           access_log=False, lifespan="on"))
     thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
     thread.start()

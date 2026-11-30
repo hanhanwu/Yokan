@@ -3,15 +3,17 @@
 ## Resume here
 
 - **Last updated:** November 29, 2026. This file is the project handoff; read it before continuing, then inspect the relevant source and current git changes.
-- **Current milestone:** environment, both investigators, independent evaluator, OpenEnv wrapper, batch collection, and offline reward comparisons are implemented. No RL policy has been trained.
-- **Completed next steps:** 15 live fixed-LLM episodes through OpenEnv (four faults plus healthy at seeds 0, 7, 19), 150 controlled reward probes, and comparison of four candidate rewards. All 15 live diagnoses/outcomes passed; provider errors: zero; average action cost: 10.33; model calls: 121; invalid replies: 12.
+- **Current milestone:** environment, both investigators, independent evaluator, OpenEnv wrapper, batches, reward comparisons, and the first controller experiment's preparation are implemented. No live RL training campaign has run and no trained investigator checkpoint exists.
+- **Completed next steps:** original and improved 15-episode fixed-LLM batches through OpenEnv (four faults plus healthy at seeds 0, 7, 19), 150 controlled reward probes, and five offline reward candidates. Both live batches passed all 15 diagnoses/outcomes with zero provider errors. Improved cost: 8.80 (was 10.33); calls: 100 (was 121); invalid replies: zero (was 12).
   - Focus development on the LLM investigator. Retain the scripted policy as a cheap reference, without developing a separate learning track for it.
   - Labels remain outside model inputs. Logs include final independent replay checks, per-call usage, attempted/completed calls, invalid replies, provider errors, and complete trajectories. Provider-error episodes are censored from investigation reward/outcome means.
-- **Next milestone:** discuss the proposed reward with the user before training. Recommendation: terminal +4 for complete success or -1 for investigation failure, minus 0.05 × action cost, 0.02 × completed model calls, and 0.05 × invalid replies. This is an offline candidate; the environment still uses its original reward.
+- **Next milestone:** user review of the prepared controller and split, then choosing a bounded live training schedule. The user chose **preparation only** in the latest turn; do not run live training until they authorize the next stage. Reward v2 remains terminal +4 for complete success or -1 for investigation failure, minus 0.05 × action cost and 0.02 × completed model calls. It is now connected to controller transitions and independently checked against offline rescoring; the environment retains its original reward.
   - Both current and proposed rewards pass 135/135 specified matched ranking checks. Success-only reward has 48 efficiency ties; a naive +1-per-passing-verification design reverses 15 preferences by rewarding repeated verification.
-  - Identity cases consistently delay directory inspection; invalid final submissions are a protocol issue. Consider straightforward engineering fixes and harder scenarios before attributing improvements to training. Rescoring cannot establish learned behavioral improvement.
+  - **Engineering fixes completed:** strict provider JSON Schema, local field validation, explicit final-reply example, and authoritative-identity guidance. Identity directory inspection now precedes verification in 3/3 cases; identity cost fell 15 → 8, calls 11 → 6. Directory inspection also adds overhead elsewhere: healthy mean cost 8 → 9, premature closure 10 → 10.33. Both changes were evaluated together; no ablation or generalization claim. Rescoring cannot establish learned behavioral improvement.
 - **Working style:** the user wants the full practical workflow and explanations as needed, rather than a long prerequisite course. Keep documentation brief, use bullets/subpoints, and preserve the investigator table and simple diagram.
-- **Scope of this update:** batch/reward code, live evaluation, offline checks, and documentation. User requested completing experience collection and candidate reward design first, then discussing training; do not start training yet.
+- **Prepared controller:** tabular Q-learning with a fixed LLM. Eight choices: five inspections, reproduce, verify, or ask the LLM. LLM selects repairs and diagnosis; controller sees coarse public progress, not labels, scenario names, IDs, seed, raw-evidence semantics, or handcrafted diagnosis features. Default `gamma=1`, alpha 0.2; no neural/GPU dependency.
+- **Frozen split:** 60 train scenarios (standard/alternate requester/viewer request; seeds 11, 23, 37, 53), 10 validation (renamed/reordered expanded directory; seeds 101, 103), 20 test (combined request/directory changes and deeper retries; seeds 211, 223). Every variant/seed has four faults plus healthy. These are held-out variants of known mechanisms, not unseen mechanisms.
+- **Scope of this update:** preparation only: controller, scenario variants, episode-level training/evaluation harness, reward/termination/checkpoint tests, and review artifacts. No live API calls or training campaign were run. Unit tests use fake completions and disposable artificial TD updates. A longer-run scheduler/API budget remains to be chosen and wired after review.
 
 ## Goals
 
@@ -42,7 +44,7 @@
 | **Fixed LLM** | Uses the model to interpret evidence and choose actions; no training | Implemented |
 | **Contextual bandit** | Learns limited choices, such as which diagnostic test to run | Planned |
 | **DQN / PPO policy** | Learns investigation decisions from episode rewards | Planned |
-| **LLM with a learned controller** | A learned policy guides choices such as tools or stopping | Planned comparison |
+| **LLM with a learned controller** | A learned policy guides tools or when to ask the fixed LLM | Prepared; not trained |
 | **RL-trained LLM** | Updates model weights from investigation experience | Later, depending on training resources |
 | **Specialist agents** | Multiple investigators delegate and share evidence | Final multi-agent stage |
 
@@ -94,6 +96,7 @@ flowchart TB
   - **Misleading adapter success:** reports a failed backend grant as successful, so the agent skips its retry and access remains missing.
   - **Premature ticket closure:** marks the ticket completed before granting or verifying access.
   - A healthy control is also available. Seeds vary IDs and workspace; unseen fault mechanisms are not implemented yet.
+  - Controller preparation adds explicit requester, requested-role, expanded/renamed-directory, combined-request, and retry-depth variants. Default behavior is preserved; all four faults stay active in each variant. Expanded directories have 21 verification cases rather than the standard 13.
 - **Investigation environment:** resettable scenarios with code, configuration, directory, trace, and state inspection.
   - Actions support reproduction, predefined configuration repairs, verification, and final diagnosis with evidence references.
   - Records trajectories, action costs, rewards, and terminal outcomes; injected labels remain evaluator-only.
@@ -101,12 +104,13 @@ flowchart TB
   - Verification checks the incident plus 12 combinations of employee, approval, and role, including denied requests and unexpected grants.
   - Repairs are verified on clean replay; live cleanup and arbitrary source-code patches are future work.
 - **Fixed LLM investigator:** uses DeepInfra with `deepinfra_api_key` and `LLM_MODEL` from the root `.env` or process environment.
-  - Chooses investigation actions through JSON; receives only public observations and tool results. Credentials and selected fault labels are excluded from model input.
+  - Chooses investigation actions through strict provider JSON Schema, with local validation and required evidence summaries even at submission; receives only public observations and tool results. Credentials and selected fault labels are excluded from model input.
+  - Prompt guidance compares resolved identity against the authoritative directory before trusting identity correctness; action order remains model-selected. The configured model accepts the schema; other models must support it (no silent unstructured fallback).
   - Records actions, concise evidence summaries, usage, latency, and invalid responses. Limits model calls and investigation cost; no scripted fallback or model-weight updates.
 - **OpenEnv wrapper:** optional [local server and typed client](../Case_ServiceDesk/Agent_System/openenv_service_desk/README.md), pinned to OpenEnv 0.15.0 in a separate virtual environment.
   - Both investigators use the same actions through a WebSocket connection; the application and evaluator logic are unchanged.
   - Public session state contains only progress. Fault selection stays in the experiment harness; selected labels and evaluator internals are not exposed through client tools.
-- **Last verified:** 36 automated tests passed without model API calls: 12 environment/baseline, seven LLM-loop/transport, ten batch/reward, and seven OpenEnv tests.
+- **Last verified:** 57 automated tests passed without model API calls: 12 environment/baseline, ten LLM-loop/transport, eleven batch/reward, fifteen controller/scenario, and nine OpenEnv tests.
   - Scripted coverage includes all four faults and a healthy control across 10 seeds.
   - The four-fault demo succeeds at cost 9 per investigation under the initial illustrative cost model.
   - The latest live LLM batch covers all five scenarios at three seeds; no RL-trained policy or generalization result exists yet.
@@ -125,6 +129,9 @@ flowchart TB
 | [`batch.py`](../Case_ServiceDesk/Agent_System/batch.py) | Multi-seed LLM/scripted collection, controlled probes, checkpoints, evaluator replay, and readable summaries |
 | [`rewards.py`](../Case_ServiceDesk/Agent_System/rewards.py), [`reward_analysis.py`](../Case_ServiceDesk/Agent_System/reward_analysis.py) | Offline candidates, matched rankings, and cost sensitivity |
 | [`test_batch.py`](../Case_ServiceDesk/Agent_System/test_batch.py) | Partial outcomes, provider accounting, replay integrity, and reward incentive checks |
+| [`controller.py`](../Case_ServiceDesk/Agent_System/controller.py) | Public progress, tabular Q-learning/checkpoints, direct tools + fixed LLM, and per-decision reward-v2 transitions |
+| [`controller_experiment.py`](../Case_ServiceDesk/Agent_System/controller_experiment.py) | Preparation-only CLI, frozen split, episode harness, validation ranking, and final comparison guards |
+| [`test_controller.py`](../Case_ServiceDesk/Agent_System/test_controller.py) | Offline variants, leakage/split/checkpoint guards, protocol parity, learner/reward plumbing |
 | [`openenv_service_desk/`](../Case_ServiceDesk/Agent_System/openenv_service_desk/README.md) | Typed wrapper, client bridge, temporary local server, demo, and integration tests |
 | [`test_system.py`](../Case_ServiceDesk/Agent_System/test_system.py), [`test_llm.py`](../Case_ServiceDesk/Agent_System/test_llm.py) | Core behavior and offline LLM checks |
 
@@ -165,7 +172,37 @@ flowchart TB
 - **Artifacts:** [`openenv_scripted_seed7.json`](../Case_ServiceDesk/Agent_System/runs/openenv_scripted_seed7.json) and [`openenv_llm_seed7.json`](../Case_ServiceDesk/Agent_System/runs/openenv_llm_seed7.json).
 - **Follow-up completed:** the three-seed LLM batch and reward probes below. Training remains pending user discussion.
 
-## Latest batch and proposed reward — November 29, 2026
+## Controller preparation — November 29, 2026
+
+- Details and review plan: [README controller preparation](../Case_ServiceDesk/Agent_System/README.md#controller-preparation--review-before-training).
+- **User direction:** eventually compare learned-controller + fixed LLM and RL-trained LLM, starting with the controller. The user explicitly selected **preparation only** for this turn, reviewing the controller and split before training. No live API calls or training campaign were run; no trained checkpoint was saved.
+- **Prepared decisions:** direct inspect of any of five artifacts, reproduce, verify, or ask the unchanged LLM for its next action. Only the LLM selects repairs and submits diagnosis. Raw tool evidence is forwarded when the controller acts directly. Untrained zero-Q/tied states ask the LLM; fake-client tests establish exact fixed-LLM message/trajectory parity.
+- **Observation abstraction:** budget/call/decision buckets, inspected-artifact mask, current verification status (invalidated by repair), repair-seen flag, last tool, ticket status, requested role, approval. No scenario/fault label, seed, identifier, evaluator internals, or hardcoded mechanism detector. Coarse public features are not guaranteed Markov and do not teach semantic diagnosis; no optimality claim.
+- **Learning mechanics:** tabular Q-learning with alpha 0.2, gamma 1, backward TD updates from complete training episodes only. Reward v2 is charged per actual executed cost/completed model reply, with one terminal outcome term; controller return is checked against independent episode rescoring. Provider errors censor the whole episode and block updates. Action-budget 24, call cap 14, controller-decision cap 48.
+- **Split:** train 60; validation 10; test 20. Variant names/seeds above are evaluator-only. Each includes all four known faults + healthy. Test variants change composition and transient-retry depth, not fault mechanisms. Standard scenario behavior is preserved; named variants are selected in the harness/server constructor, not exposed in client reset/state.
+- **Checkpoint/evaluation protections:** validation selects complete frozen runs by success first, cost second, calls third; test episodes cannot select or train weights. Checkpoint save/load includes schema, Q values, counts, and exploration RNG state. Final comparison requires one frozen checkpoint per policy, epsilon zero, all test scenarios, equal model/budgets/transport, and rejects an untrained checkpoint labeled as trained. Provider-interrupted scenarios are censored across the matched comparison.
+- **Planned report:** fresh improved fixed LLM vs untrained controller + same LLM vs trained controller + same LLM. Include complete success, diagnosis, verified outcome, action cost, model calls, invalid replies, tokens, reward, provider errors, and cost on common successful scenarios. Do not reuse historical 15-episode metrics as if they measured the new test split.
+- **Artifacts:** [preparation manifest](../Case_ServiceDesk/Agent_System/runs/controller_preparation_20261129/manifest.json), [untrained checkpoint](../Case_ServiceDesk/Agent_System/runs/controller_preparation_20261129/untrained_controller.json). Manifest records source hashes and split definitions; checkpoint has empty Q table, zero training episodes/updates. Both are git-ignored and created by the preparation-only command below.
+- **Checks:** 57 offline tests pass. New tests cover all six variants × five fault/control labels × three seeds, independent recovery checks, direct/remote controller tools, public feature provenance, exact untrained parity, reward sums and limits, provider censoring, split guards, validation-only selection, and checkpoint save/load. Unit-only TD updates use fake completions/artificial transitions and are discarded; they are not reported as an RL training result.
+- **Next after review:** choose a bounded episode/API-call budget and learning-seed schedule, run a real-model handoff smoke check, then orchestrate train/validate/frozen-test evaluation. Training, long-run scheduling, and performance claims remain outstanding.
+
+## Improved baseline and current reward v2 — November 29, 2026
+
+- Details: [improved baseline and current recommendation](../Case_ServiceDesk/Agent_System/README.md#improved-baseline-and-current-reward-recommendation).
+- Strict provider schema + local validation and complete final-reply example address protocol errors; authoritative-directory guidance addresses delayed identity evidence. Both engineering changes were tested together, keeping model, evaluator, costs, budgets, and seeds fixed. No reward feedback or training was added to the investigator.
+- **Same 15 episodes:** 15/15 correct diagnoses and verified outcomes, zero provider errors, no healthy-case repairs. Mean action cost 10.33 → 8.80 (14.8% lower); calls 121 → 100 (17.4% fewer); invalid replies 12 → 0; tokens 271,714 → 170,990.
+  - Identity: directory before first verification 0/3 → 3/3; all seeds cost 15 → 8 and calls 11 → 6.
+  - Other improved mean costs: role 8, adapter 8.67, premature closure 10.33, healthy 9. Added directory inspection has a tradeoff: premature closure was 10 and healthy was 8. No claim of improvement in every scenario or isolation of each change's effect.
+  - Improved usage: 164,781 prompt + 6,209 completion tokens. Provider-reported estimated-cost sum: 0.00572113024. A separate one-completion schema smoke check is excluded from batch totals and saved separately.
+- **Current candidate `gated_cost_v2`:** `R = (4 if success else -1) - 0.05*action_cost - 0.02*completed_model_calls`.
+  - Remove v1's extra `-0.05*invalid_replies`: constrain formatting in the interface and optimize complete, efficient investigation. Invalid replies remain recorded and incur call costs; 14 invalid replies without actions yield -1.28 and cannot succeed. Reconsider a special penalty if remaining semantic/action errors warrant it.
+  - Keep the same complete-success definition (including explicit verification after latest repair), cost weights, failure/call-limit treatment, and provider-error censoring. No reward specifically for directory inspection; no per-verification income. Evidence semantic support is still ungraded.
+  - V2 passes 135/135 matched controlled preferences. With zero invalid replies in the improved batch, v1 and v2 assign identical returns there. Rescoring both live batches with v2 gives mean 3.322 → 3.427; this reflects cost/call changes under one fixed scoring rule.
+  - At budget 24 and 14 calls, conservative success lower bound is 2.52 versus failure at most -1. Coefficients remain proposed, not optimized. Per-action/call penalties and terminal outcome sum to the stated undiscounted return; trainer discount/truncation handling remains undecided.
+- **Artifacts:** [improved trajectories](../Case_ServiceDesk/Agent_System/runs/batch_llm_improved_20261129.json), [readable report](../Case_ServiceDesk/Agent_System/runs/batch_llm_improved_20261129.md), [before/after and reward analysis](../Case_ServiceDesk/Agent_System/runs/reward_analysis_improved_20261129.json), [schema smoke](../Case_ServiceDesk/Agent_System/runs/schema_smoke_improved_20261129.json). Originals below remain intact. All generated artifacts are git-ignored.
+- `reward_analysis --baseline <original.json> --live <improved.json> --controls <controls.json> --output <new-analysis.json>` validates matching batch settings and scenario keys and computes a paired comparison. Current code retains v1 and adds v2; original artifact scores are not overwritten.
+
+## Original batch and initial reward v1 — November 29, 2026
 
 - Full explanation, results table, formulas, reasons, and commands: [Agent_System README, batch evaluation](../Case_ServiceDesk/Agent_System/README.md#batch-evaluation-and-reward-experiments).
 - **Live model:** `deepseek-ai/DeepSeek-V4.1-Flash-1017`, unchanged prompt/model, OpenEnv transport, budget 24, max calls 14; all four faults and healthy controls across seeds 0, 7, 19.
@@ -175,7 +212,7 @@ flowchart TB
   - Usage: 265,787 prompt + 5,927 completion = 271,714 tokens. Provider-reported estimated-cost sum: 0.00729929088; not an independently verified bill.
 - **Controlled probes:** 150 hand-authored trajectories, including 87 failures; authors know labels, so these are incentive probes rather than LLM results. Compare efficient completion against extra inspection, all repairs, wrong repair/diagnosis, diagnosis only, missing verification/evidence, repeated verification, and exhausted budget.
   - Current and recommended rewards satisfy 135/135 specified pair preferences. Success-only has 48 ties; naive dense verification bonuses reverse 15 pairs. Current partial-credit reward assigns positive returns to 57 failed investigations, by design; this alone does not make it incorrect.
-- **Recommended candidate:** `R = (4 if success else -1) - 0.05*action_cost - 0.02*completed_model_calls - 0.05*invalid_replies`.
+- **Initial candidate (historical v1, superseded by v2 above):** `R = (4 if success else -1) - 0.05*action_cost - 0.02*completed_model_calls - 0.05*invalid_replies`.
   - Prefer complete diagnosis plus verified outcome; penalize waste and malformed replies; avoid per-verification income. Healthy cases need no repair. Provider errors get no investigation reward rather than a failure penalty.
   - Cost/call/invalid penalties accrue per action/reply, outcome reward at submission or policy budget/call limit. Future training must define discount/truncation handling; current comparison is undiscounted episode rescoring.
   - Coefficients are design choices, not optimized. Success remains above failure at action weights 0.02, 0.05, 0.10 on these records; current 24-cost/14-call limits also give a conservative success lower bound of 1.82 for the proposed weights.
@@ -225,8 +262,10 @@ flowchart TB
   - Scripted parity: `python -m experiments_RL.Case_ServiceDesk.Agent_System.openenv_service_desk.demo`
   - LLM smoke test: add `--policy llm --fault identity_mapping` (uses DeepInfra API credits).
   - Wrapper tests: `python -m unittest experiments_RL.Case_ServiceDesk.Agent_System.openenv_service_desk.test_wrapper -v`
-- Full 36-test suite with the integration environment active:
-  - `python -m unittest experiments_RL.Case_ServiceDesk.Agent_System.test_system experiments_RL.Case_ServiceDesk.Agent_System.test_llm experiments_RL.Case_ServiceDesk.Agent_System.test_batch experiments_RL.Case_ServiceDesk.Agent_System.openenv_service_desk.test_wrapper -v`
+- Full 57-test suite with the integration environment active:
+  - `python -m unittest experiments_RL.Case_ServiceDesk.Agent_System.test_system experiments_RL.Case_ServiceDesk.Agent_System.test_llm experiments_RL.Case_ServiceDesk.Agent_System.test_batch experiments_RL.Case_ServiceDesk.Agent_System.test_controller experiments_RL.Case_ServiceDesk.Agent_System.openenv_service_desk.test_wrapper -v`
+- Prepare controller artifacts only (no credentials, model calls, or training):
+  - `python3 -m experiments_RL.Case_ServiceDesk.Agent_System.controller_experiment --output experiments_RL/Case_ServiceDesk/Agent_System/runs/controller_preparation_20261129`
 - Setup reminders:
   - If missing, create `.venv-openenv` under `Case_ServiceDesk/Agent_System` and install `requirements-openenv.txt` there; OpenEnv is pinned to 0.15.0. Full commands are in the linked setup instructions.
   - LLM demos read `deepinfra_api_key` (or `DEEPINFRA_API_KEY`) and `LLM_MODEL` from the root `.env` or process environment. They incur provider usage; offline tests do not.
@@ -240,8 +279,9 @@ flowchart TB
   - **Reviewed:** all five projects above; OpenEnv runtime exploration is complete for this local prototype.
   - **Next:** strengthen state-change checks using AppWorld's design as we expand scenarios.
 - **Experience and rewards:** record investigation trajectories; compare diagnosis and verified-repair rewards.
-  - **Done:** checkpointed three-seed LLM batch, 150 controlled probes, independent final replay, four offline reward candidates, matched rankings, and limited cost sensitivity.
-  - **Next:** discuss the recommended success-gated reward and limitations with the user before choosing a training experiment. Timing/discount effects still require a trainer; no behavioral improvement is established by rescoring.
+  - **Done:** original and improved three-seed LLM batches, 150 controlled probes, independent final replay, five offline reward candidates, matched rankings/comparison, and limited cost sensitivity.
+  - **Prepared:** v2 is wired into per-decision controller rewards with gamma 1, terminal/call/budget limits, provider censoring, and independent sum checks. No behavioral improvement is established by rescoring or plumbing tests.
+  - **Next:** review the controller/split and choose the live training schedule/budget; user selected preparation only for this turn.
 - **Adaptive decisions:** compare rules, bandits for limited choices, DQN, and PPO.
   - **Done — scripted investigator:** rules diagnose and repair the four known fault families; serves as the comparison baseline.
   - **To do — contextual-bandit investigator:** learn limited choices, such as selecting the next diagnostic test; evaluate its limitations on multi-step investigations.
@@ -249,8 +289,9 @@ flowchart TB
   - Compare policies using comparable information and budgets; measure diagnosis accuracy, verified repair success, cost, and variation across seeds.
 - **Agentic RL:** optimize an LLM investigator's multi-turn tool use.
   - **Done — fixed LLM investigator:** all four faults and healthy controls pass through OpenEnv at seeds 0, 7, 19. No model weights are updated.
-  - **Next — discuss training target:** earlier decisive evidence gathering and cheaper successful investigation are concrete opportunities. Final-reply JSON reliability may be addressed through engineering first; unseen mechanisms and harder variants remain untested.
-  - **To do — LLM with a learned controller:** train tool-selection, delegation, or stopping decisions while keeping the LLM weights fixed.
+  - **Engineering improvement done:** schema-constrained replies and identity-evidence guidance remove observed invalid replies and reduce cost in the matched rerun. Some cases inspect extra evidence; unseen mechanisms and harder variants remain untested.
+  - **Next — discuss training target:** reduce remaining overhead while preserving complete success, or expand task difficulty first. Use the improved fixed LLM as the new before-training baseline.
+  - **Prepared — LLM with a learned controller:** public inputs, eight workflow choices, tabular learner, variant/split generation, reward-v2 integration, and episode/checkpoint/test-comparison harness. Training remains pending user review; no trained checkpoint or performance result exists.
   - **To do — RL-trained LLM investigator:** optimize model weights from multi-turn investigation rewards, subject to available training resources and trainable model access.
   - Evaluate Agent Lightning for retaining the investigator's tool loop; use AgentGym-RL as an alternative and a reference for multi-turn training. Choose one training stack after a small integration experiment.
 - **Robustness:** hold out fault mechanisms, application variants, and misleading evidence.

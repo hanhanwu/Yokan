@@ -11,7 +11,7 @@ from urllib.error import HTTPError
 
 from .environment import InvestigationEnv
 from .llm_investigator import (DeepInfraClient, ProviderError, investigate_llm,
-                               load_settings)
+                               decision_response_format, load_settings, parse_decision)
 
 
 class FakeClient:
@@ -116,7 +116,45 @@ class LLMTests(unittest.TestCase):
         request = send.call_args.args[0]
         self.assertEqual(request.get_header('Authorization'), 'Bearer test-secret')
         self.assertNotIn('test-secret', request.data.decode())
+        payload = json.loads(request.data)
+        self.assertEqual(payload['response_format'], decision_response_format())
         self.assertEqual(result['usage'], {'total_tokens': 12})
+
+    def test_finish_requires_complete_envelope_and_valid_argument_types(self):
+        action = {"tool": "finish", "diagnosis": "healthy", "evidence": ["E1"]}
+        self.assertEqual(parse_decision(reply(action))["action"], action)
+        bad = [json.dumps({"action": action}),
+               json.dumps({"action": action, "evidence_summary": "   "}),
+               reply({**action, "evidence": "E1"}),
+               reply({**action, "evidence": [1]}),
+               reply({**action, "artifact": "directory"}),
+               reply({"tool": "verify", "name": "use_directory_identity"}),
+               json.dumps({"action": action, "evidence_summary": "Evidence", "extra": True})]
+        for content in bad:
+            with self.subTest(content=content), self.assertRaises(ValueError):
+                parse_decision(content)
+
+    def test_bad_submission_never_executes_and_can_be_corrected(self):
+        finish = {"tool": "finish", "diagnosis": "healthy", "evidence": ["E1"]}
+        client = FakeClient([reply({"tool": "inspect", "artifact": "trace"}),
+                             reply({"tool": "verify"}), json.dumps({"action": finish}), reply(finish)])
+        env = InvestigationEnv()
+        result = investigate_llm(env, env.reset(7, "healthy"), client)
+        self.assertTrue(result["outcome"]["success"])
+        self.assertEqual(len(result["trajectory"]), 3)
+        self.assertEqual(result["model_calls"], 4)
+        self.assertIn("validation_error", result["turns"][2])
+
+    def test_schema_has_separate_complete_actions_and_required_summary(self):
+        schema = decision_response_format()["json_schema"]
+        self.assertTrue(schema["strict"])
+        root = schema["schema"]
+        self.assertFalse(root["additionalProperties"])
+        self.assertEqual(set(root["required"]), {"action", "evidence_summary"})
+        variants = root["properties"]["action"]["anyOf"]
+        finish = next(v for v in variants if v["properties"]["tool"]["enum"] == ["finish"])
+        self.assertEqual(set(finish["required"]), {"tool", "diagnosis", "evidence"})
+        self.assertFalse(finish["additionalProperties"])
 
 
 if __name__ == "__main__":

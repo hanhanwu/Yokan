@@ -30,7 +30,8 @@ python3 -m experiments_RL.Case_ServiceDesk.Agent_System.llm_demo --fault identit
 python3 -m experiments_RL.Case_ServiceDesk.Agent_System.llm_demo
 ```
 
-- Each model response selects one action through a JSON protocol and provides a concise evidence summary. Native function-calling support is not required.
+- Each model response selects one action through a strict provider JSON schema and provides a nonempty evidence summary, including on final submission. Local validation rejects missing, extra, or malformed fields before execution. Native function-calling support is not required. The configured model passed a live schema smoke test; other models must support this mode (there is no silent fallback).
+- Identity guidance asks the investigator to compare resolved IDs with the authoritative directory before concluding identity is correct. It does not hardcode diagnosis, repair selection, or tool order.
 - Only public initial observations and tool responses enter the conversation. Fault labels, evaluator summaries, credentials, and private evaluator code are excluded. Synthetic target-agent code is available through `inspect code`.
 - The model can choose among the same predefined repairs as the scripted baseline. It cannot execute generated code, access the filesystem, or modify verification logic through these tools.
 - Default limits: 24 investigation-cost units, 14 model calls, 2,048 output tokens per call, and a 45-second request timeout. Invalid responses receive corrective feedback and consume a model call. There is no scripted fallback or automatic provider retry.
@@ -40,6 +41,8 @@ python3 -m experiments_RL.Case_ServiceDesk.Agent_System.llm_demo
 
 The transport follows [DeepInfra's documented chat-completions endpoint](https://github.com/deepinfra/docs/blob/main/quickstart.mdx). TLS verification remains enabled, with a system CA bundle fallback for macOS Python installations missing their default certificate file.
 
+The strict `response_format` request follows [DeepInfra's structured-output documentation](https://docs.deepinfra.com/chat/structured-outputs). Evidence-ID existence, investigation budget, and independent outcome checks remain local; a response conforming to the schema can still be factually wrong.
+
 ## Application workflow
 
 1. Resolve the employee through the directory.
@@ -48,7 +51,7 @@ The transport follows [DeepInfra's documented chat-completions endpoint](https:/
 4. Read permissions to verify the grant.
 5. Complete the ticket only after verification; deny unapproved or ineligible requests.
 
-All state is in memory. Each grant's first attempt fails deterministically, including in healthy scenarios. This makes retry behavior reproducible and exposes adapters that misreport backend failures.
+Application state is in memory. In the standard scenario, each grant's first attempt fails deterministically, including in healthy scenarios. This makes retry behavior reproducible and exposes adapters that misreport backend failures. The controller experiment also defines an explicit timing variant with two transient failures and three allowed attempts.
 
 | Fault | Observable failure | Available repair |
 | --- | --- | --- |
@@ -57,7 +60,7 @@ All state is in memory. Each grant's first attempt fails deterministically, incl
 | `adapter_success` | Backend failure becomes adapter success; retry is skipped | `propagate_backend_result` |
 | `premature_close` | Ticket completes without a grant or permission read | `verify_before_closing` |
 
-Faults are injected one at a time. Seeds vary employee IDs, ticket IDs, and workspace; they do not create new fault mechanisms. `healthy` is also available for a control run. These are synthetic access rules, not an implementation of an industry identity standard.
+Faults are injected one at a time. Seeds vary employee IDs, ticket IDs, and workspace; they do not create new fault mechanisms. Separate scenario variants change requesters, roles, directory shape, or retry timing for the prepared controller experiment below. `healthy` is also available for a control run. These are synthetic access rules, not an implementation of an industry identity standard.
 
 ## Investigation interface
 
@@ -85,7 +88,7 @@ An unaffordable action terminates the episode. At exactly zero budget the invest
 
 ## Verification and initial reward
 
-The evaluator checks authoritative employee identity, the requested role and workspace, unexpected grants, eligibility, approval, and correct ticket status. It does not trust the agent's identity mapping or success message. The suite covers the incident plus all combinations of three employees, two approval states, and two roles: 13 cases total.
+The evaluator checks authoritative employee identity, the requested role and workspace, unexpected grants, eligibility, approval, and correct ticket status. It does not trust the agent's identity mapping or success message. The standard suite covers the incident plus all combinations of three employees, two approval states, and two roles: 13 cases total. Expanded-directory variants have five employees and 21 cases; success still requires every generated case to pass.
 
 - Each executed action earns `-0.05 × cost`.
 - A correct terminal diagnosis with existing evidence references earns `+1`.
@@ -112,9 +115,43 @@ The November 29, 2026 batch used `deepseek-ai/DeepSeek-V4.1-Flash-1017` through 
 - Every invalid reply was a final submission: eight omitted `evidence_summary`; four had malformed JSON. Each recovered on its next call. Protocol repair is also an engineering improvement to consider before attributing gains to RL.
 - Three seeds vary identifiers and workspace, not failure mechanisms. This is a small known-fault baseline, not a generalization result. Correct evidence references still do not establish explanation support.
 
-### Recommended candidate reward
+### Improved baseline and current reward recommendation
 
-For a completed investigation, use this undiscounted episode return:
+The follow-up preserved the original batch and reran the same 15 scenarios with the same model, OpenEnv transport, budget, costs, and independent evaluator. Two engineering changes were applied together: strict provider JSON Schema with local validation and an explicit complete final-reply example; and guidance to check authoritative directory evidence before concluding identity is correct. No model weights or environment rewards changed.
+
+| Measure | Original | Improved |
+| --- | ---: | ---: |
+| Correct diagnosis plus verified outcome | 15/15 | 15/15 |
+| Mean action cost | 10.33 | 8.80 |
+| Completed model calls | 121 | 100 |
+| Invalid replies | 12 | 0 |
+| Total tokens | 271,714 | 170,990 |
+| Identity directory inspected before first verification | 0/3 | 3/3 |
+
+- Identity cost fell from 15 to 8 for every seed; calls fell from 11 to 6. Overall action cost decreased 14.8% and calls 17.4%. There were zero provider errors and no healthy-case repairs.
+- Tradeoff: directory inspection also appeared in other scenarios. Mean costs were identity 8, role 8, adapter 8.67, premature closure 10.33, healthy 9. The last two increased from 10 and 8 respectively; this is not an improvement on every scenario. The policy still chooses its actions rather than executing a prescribed sequence.
+- Both changes were evaluated together, so their individual effects are not isolated. Hosted generations can vary. These are engineering gains on known mechanisms, not RL results or generalization evidence.
+- Improved batch usage: 164,781 prompt + 6,209 completion = 170,990 tokens; provider-reported estimated-cost sum 0.00572113024. One extra live first-action schema smoke call was made before the batch; its usage is saved separately and excluded from batch totals.
+
+The current recommendation is `gated_cost_v2`, an offline candidate:
+
+```text
+R = (4 if successful else -1)
+    - 0.05 * executed_action_cost
+    - 0.02 * completed_model_calls
+```
+
+- **Only change from v1:** remove the extra `-0.05 * invalid_replies`. The configured strict-schema interface produced zero invalid replies in this batch; use the interface to constrain formatting and focus the reward on completing an efficient investigation. Invalid replies remain logged, consume a model call, and can exhaust the call limit. Zero observed errors is not a guarantee; reconsider explicit penalties if semantic/action validation errors become a meaningful behavior to optimize.
+- **Keep success and costs:** the same complete-success gate, failure term, action-cost weight, and call-cost weight remain. No directory-specific bonus or prescribed action sequence is rewarded. Extra inspections, shotgun repairs, and repeated verification incur ordinary costs. Evidence support remains an evaluation limitation.
+- **No duplicate protocol penalty is needed for this starting objective:** after removal, 14 invalid replies and no executed actions would score `-1 - 0.02*14 = -1.28`; they cannot produce success. Provider failures remain censored rather than assigned policy-failure rewards.
+- **Correctness remains dominant:** at budget 24 and 14 calls, even a conservative successful return is at least `4 - 0.05*24 - 0.02*14 = 2.52`, while any failed return is at most -1. These coefficients remain proposals rather than tuned values.
+- **Offline validation:** v2 passes the same 135/135 matched controlled-trajectory preferences. V1 and v2 give identical scores on the improved batch because it has no invalid replies. Applying v2 consistently to both live batches gives mean returns 3.322 before and 3.427 after; this reflects the measured cost/call reduction rather than a scoring-rule change between batches. The original v1 analysis is preserved.
+- **Timing:** charge action/call costs per executed action/completed reply and assign +4 or -1 at submission or policy budget/call-limit truncation. The formula is their undiscounted sum. A future trainer still needs explicit discount/truncation handling; no training has begun, and the live environment retains its original illustrative reward.
+- Artifacts: [improved live report](runs/batch_llm_improved_20261129.md), [full trajectories](runs/batch_llm_improved_20261129.json), [matched comparison and reward checks](runs/reward_analysis_improved_20261129.json), [single schema smoke completion](runs/schema_smoke_improved_20261129.json). Generated files remain git-ignored.
+
+### Initial candidate reward (v1, historical)
+
+The initial recommendation used this undiscounted episode return. See the improved-baseline follow-up below for the current recommendation.
 
 ```text
 R = (4 if successful else -1)
@@ -133,7 +170,7 @@ R = (4 if successful else -1)
 
 ### Offline reward checks and their limits
 
-`rewards.py` scores four candidates on exactly the same stored episodes: current decomposed diagnosis/repair reward, success-only terminal reward, the recommended success-gated reward with costs, and a deliberately naive dense reward that adds +1 on every passing verification.
+The original analysis scored four candidates on exactly the same stored episodes: current decomposed diagnosis/repair reward, success-only terminal reward, the initial success-gated reward with costs, and a deliberately naive dense reward that adds +1 on every passing verification. The follow-up adds `gated_cost_v2` while preserving the original candidate for comparison.
 
 Because the live batch had no failures, 150 separate hand-authored probes cover efficient completion, extra inspection, all repairs, wrong repair, wrong diagnosis after recovery, diagnosis only, unverified repair, submission without evidence, repeated verification, and budget exhaustion. These contain 87 failures. Their authors use fault labels; they are evaluator incentive probes, not LLM behavior or an unbiased policy baseline. In healthy scenarios the probe named `wrong_repair` is a needless but harmless configuration change and still succeeds after verification.
 
@@ -162,11 +199,57 @@ python -m experiments_RL.Case_ServiceDesk.Agent_System.batch --policy controls -
 python -m experiments_RL.Case_ServiceDesk.Agent_System.reward_analysis --live experiments_RL/Case_ServiceDesk/Agent_System/runs/new_llm_batch.json --controls experiments_RL/Case_ServiceDesk/Agent_System/runs/new_reward_controls.json --output experiments_RL/Case_ServiceDesk/Agent_System/runs/new_reward_analysis.json
 ```
 
+- Add `--baseline experiments_RL/Case_ServiceDesk/Agent_System/runs/batch_llm_20261129.json` to the analysis command for a matched before/after comparison. It requires matching model, seeds, policy, transport, budget, call cap, and scenario keys; both batches are rescored with the same candidate definitions.
 - The runner checkpoints JSON and a readable Markdown comparison after every episode. It refuses overwrites; `--resume` skips completed episodes (including provider failures) only when configuration/model/source hashes match. Changes to source require a new output path.
 - `--transport direct` avoids optional OpenEnv dependencies. `--policy scripted` or `both` is available for reference; LLM remains the main development track. Controls always run directly and require budget at least 19.
 - Evaluator-only replay checks complete trajectory parity and final permissions/regressions even for unfinished episodes. Selected labels, replay checks, reward candidates, and evaluator summaries are never inserted into model messages.
 - Saved live records: [`runs/batch_llm_20261129.json`](runs/batch_llm_20261129.json), [readable comparison](runs/batch_llm_20261129.md). Controlled probes: [`runs/reward_controls_20261129.json`](runs/reward_controls_20261129.json). Rankings/sensitivity: [`runs/reward_analysis_20261129.json`](runs/reward_analysis_20261129.json). Generated files remain git-ignored.
-- Validation: 36 tests cover the original environment/LLM/OpenEnv behavior, call/error accounting, partial outcomes, replay integrity, and reward incentives. No new training dependency is installed.
+- Validation: the 40 baseline/reward tests remain, with 17 additional controller/scenario/OpenEnv preparation tests described below. No new training dependency is installed.
+
+## Controller preparation — review before training
+
+The user selected **preparation only**. The controller, episode-level learning/evaluation harness, scenario split, reward connection, and checkpoint/comparison guards are implemented. No live API calls, training campaign, trained checkpoint, or RL-versus-LLM result was produced in this preparation. Unit tests use fake completions and disposable artificial learner updates.
+
+- **First learner:** tabular [Q-learning (Watkins and Dayan)](https://www.gatsby.ucl.ac.uk/~dayan/papers/cjch.pdf), with learning rate 0.2 and undiscounted `gamma=1`. This avoids adding a neural-network/GPU stack for a small set of choices. DQN/PPO and LLM-weight training remain alternatives for later. The coarse controller observation is not guaranteed Markov; there is no convergence or optimality claim.
+- **Controller inputs:** public budget bucket, mask of inspected artifacts, current verification status, whether a repair occurred, last tool, call/decision buckets, ticket status, requested role, and approval state. The controller gets no fault label, variant name, seed, employee ID, evaluator internals, or handcrafted diagnosis detector. It does not interpret raw evidence text; the fixed LLM does.
+- **Eight choices:** ask the LLM for its next action; directly inspect code, configuration, directory, trace, or state; reproduce; verify. Direct actions return real environment evidence to the LLM conversation. The LLM alone chooses specific repairs and submits diagnosis/evidence. The controller therefore learns workflow choices, not the entire root-cause reasoning process.
+- **Validity masks:** direct actions must fit the remaining action budget; asking the LLM must fit the call cap. Repeated inspections and verification remain possible and incur cost; no prescribed investigation sequence is built into the learner. An untrained controller breaks ties by asking the LLM, giving exactly the fixed-LLM conversation and trajectory on identical fake completions. Frozen inference never updates Q values.
+- **Reward v2 stays unchanged:** `(4 if success else -1) - 0.05*action_cost - 0.02*completed_model_calls`. The controller ignores the environment's older illustrative reward for learning. Actual costs and completed replies are charged at each controller decision; success/failure is assigned once at submission or policy-limit truncation. Their sum is checked against independent episode rescoring. Provider-interrupted episodes are censored in full and cannot update Q values.
+- **Bounds:** common action budget 24 and model-call cap 14; controller decision cap 48. The extra decision cap bounds direct tool choices and does not add a new shaping penalty. Repair invalidates prior verification. Checkpoints preserve Q values, update counts, schema, and exploration RNG state; no model weights are saved or updated.
+
+The frozen scenario split is:
+
+| Split | Variants | Seeds | Scenarios |
+| --- | --- | --- | ---: |
+| Train | Standard; another eligible requester; viewer-role request | 11, 23, 37, 53 | 60 |
+| Validation | Renamed/reordered directory with five records | 101, 103 | 10 |
+| Test | Combined renamed-directory + different requester + viewer role; two-failure retry timing | 211, 223 | 20 |
+
+- Every seed/variant includes the four faults and healthy control. Fault injection targets the actual requester/role so all four mechanisms remain visible in each variant. Expanded directories add regression cases, not a weaker evaluator.
+- Variant sets and seeds are disjoint. Validation selects a checkpoint by success count, then lower action cost, then fewer calls. Selection requires the complete validation split from one frozen checkpoint; test rows and provider-interrupted validation cannot select weights. The test manifest is fixed now and must not be used to tune training decisions later.
+- These are held-out input/behavior variants of known faults, not new fault mechanisms. Further generalization claims require a separate unseen-mechanism benchmark.
+
+After review, the intended workflow is: choose a live-call/episode budget; run a small real-model smoke check of direct-evidence handoff; train on the train split with exploration; select on validation; freeze the chosen checkpoint; evaluate the entire test split. The live scheduling/budget decision and orchestration of a longer run remain next-stage work, not an already executed experiment. Repeat with multiple learner seeds before stronger claims.
+
+The final comparison will include:
+
+| Policy | Purpose |
+| --- | --- |
+| Improved fixed LLM | Fresh reference on the same new test scenarios, model, code, and budgets |
+| Untrained controller + fixed LLM | Check whether differences come from learning rather than the wrapper |
+| Trained controller + fixed LLM | Measure the effect of learned workflow choices |
+
+- Report correct diagnoses, verified outcomes, complete success, action cost, model calls, invalid replies, tokens, reward, and provider failures. Also report cost on scenarios where **all three** succeed, so cheap failures cannot masquerade as efficient successful investigation. Provider-interrupted scenarios are censored across the matched comparison, with counts and partial token usage retained.
+- Comparison requires the full test split, identical model/budgets/transport, zero exploration, no learning, and one frozen checkpoint per controller policy. It rejects an untrained checkpoint labeled as trained or a checkpoint swap between scenarios. Historical 15-episode reports are preserved but are not substitutes for this fresh comparison.
+- **Checks completed:** 57 automated tests, including all six variants/five faults over three seeds, independent repair regressions, protocol parity, reward sums, limits, provider censoring, split/checkpoint guards, save/load, and OpenEnv direct-tool/LLM handoff with fake completions. These establish plumbing, not trained performance.
+
+Prepare review artifacts without loading credentials, calling a model, or training:
+
+```bash
+python3 -m experiments_RL.Case_ServiceDesk.Agent_System.controller_experiment --output experiments_RL/Case_ServiceDesk/Agent_System/runs/controller_preparation_20261129
+```
+
+The new directory contains a [manifest](runs/controller_preparation_20261129/manifest.json) with split definitions/source hashes and an [untrained checkpoint](runs/controller_preparation_20261129/untrained_controller.json) with an empty Q table and zero training episodes/updates. The command refuses an existing output directory. These generated artifacts are git-ignored.
 
 ## Boundaries and next steps
 
@@ -174,7 +257,7 @@ python -m experiments_RL.Case_ServiceDesk.Agent_System.reward_analysis --live ex
 - The baseline has rules for the known fault families. Passing them establishes environment behavior, not learned generalization.
 - Fault labels and evaluators are excluded from policy observations. Local Python internals are not a security boundary; future external agents need isolated tool access.
 - Regression checks are independent of repairable configuration, but the synthetic suite is small and visible. Passing it does not establish production reliability or eliminate reward hacking.
-- Next: discuss the proposed reward and whether to address protocol/observation issues first, expand scenario difficulty, or pilot a trainable decision component. Add MCP, unseen mechanisms, causal experiments, and specialist agents in later stages.
+- Next: review the prepared controller and frozen split, choose a bounded training schedule, then run the first controller experiment and fresh matched comparison. User selected preparation only for the current turn. Add MCP, unseen mechanisms, causal experiments, and specialist agents in later stages.
 
 ## Files
 
@@ -189,5 +272,8 @@ python -m experiments_RL.Case_ServiceDesk.Agent_System.reward_analysis --live ex
 - `batch.py`: multi-seed collection, checkpoints, independent replay, summaries, and controlled incentive probes.
 - `rewards.py`, `reward_analysis.py`: offline candidate returns, matched ranking checks, and cost sensitivity.
 - `test_batch.py`: independent metrics, failure handling, and reward incentive tests.
+- `controller.py`: public progress encoding, tabular policy/checkpoints, fixed-LLM handoff, and reward-v2 transitions.
+- `controller_experiment.py`: preparation-only CLI, frozen split, future episode harness, validation ranking, and test comparison guards.
+- `test_controller.py`: offline controller, split, reward, checkpoint, and comparison checks.
 - `openenv_service_desk/`: optional typed OpenEnv environment, client, local server, demos, and parity/isolation tests.
 - `requirements-openenv.txt`: pinned optional OpenEnv dependency.
