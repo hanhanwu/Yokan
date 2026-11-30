@@ -90,6 +90,19 @@ class WrapperTests(unittest.TestCase):
 
 
 class WebSocketTests(unittest.TestCase):
+    def test_evidence_summary_controller_through_real_client_without_api(self):
+        from ..controller_experiment import run_prepared_episode, scenario_splits
+        from ..evidence_controller import EvidenceController
+        from ..test_evidence_controller import SequenceClient, summary
+        spec = next(s for s in scenario_splits()["train"] if s.fault == "healthy")
+        model = SequenceClient([reply({"tool": "verify"}), summary(),
+                                reply({"tool": "finish", "diagnosis": "healthy", "evidence": ["E1"]})])
+        row = run_prepared_episode(spec, model, "untrained_controller", EvidenceController(),
+                                   evidence_aware=True, transport="openenv")
+        self.assertTrue(row["metrics"]["success"])
+        self.assertEqual(row["metrics"]["completed_calls"], 3)
+        self.assertAlmostEqual(row["controller_return_v2"], 3.79)
+
     def test_controller_direct_tools_and_llm_through_variant_sessions(self):
         from ..test_controller import ScriptedChoices
         for variant in ("combined_request", "retry_depth"):

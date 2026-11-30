@@ -146,7 +146,7 @@ R = (4 if successful else -1)
 - **No duplicate protocol penalty is needed for this starting objective:** after removal, 14 invalid replies and no executed actions would score `-1 - 0.02*14 = -1.28`; they cannot produce success. Provider failures remain censored rather than assigned policy-failure rewards.
 - **Correctness remains dominant:** at budget 24 and 14 calls, even a conservative successful return is at least `4 - 0.05*24 - 0.02*14 = 2.52`, while any failed return is at most -1. These coefficients remain proposals rather than tuned values.
 - **Offline validation:** v2 passes the same 135/135 matched controlled-trajectory preferences. V1 and v2 give identical scores on the improved batch because it has no invalid replies. Applying v2 consistently to both live batches gives mean returns 3.322 before and 3.427 after; this reflects the measured cost/call reduction rather than a scoring-rule change between batches. The original v1 analysis is preserved.
-- **Timing:** charge action/call costs per executed action/completed reply and assign +4 or -1 at submission or policy budget/call-limit truncation. The formula is their undiscounted sum. A future trainer still needs explicit discount/truncation handling; no training has begun, and the live environment retains its original illustrative reward.
+- **Timing:** charge action/call costs per executed action/completed reply and assign +4 or -1 at submission or policy budget/call-limit truncation. The formula is their undiscounted sum. The later controller pilot implements this with gamma 1 and explicit limit handling; the live environment retains its original illustrative reward.
 - Artifacts: [improved live report](runs/batch_llm_improved_20261129.md), [full trajectories](runs/batch_llm_improved_20261129.json), [matched comparison and reward checks](runs/reward_analysis_improved_20261129.json), [single schema smoke completion](runs/schema_smoke_improved_20261129.json). Generated files remain git-ignored.
 
 ### Initial candidate reward (v1, historical)
@@ -187,7 +187,7 @@ Each efficient probe is compared with nine alternatives on its own seed/scenario
 - Sparse success-only feedback treats efficient and wasteful successes equally. Naive dense feedback actively prefers five verifications over one in all 15 matched cases. Potential-based or one-time progress shaping would need its own design; this result rejects this naive bonus, not all dense rewards.
 - Example, identity fault, hand-authored probes without model calls: efficient completion costs 7 and scores 3.65 under the recommendation; all repairs cost 13 and score 3.35; five verifications cost 19 and score 3.05; verified recovery with a wrong diagnosis costs 7 and scores -1.35 (current reward: +2.65).
 - Across both live and controlled records, changing only the action-cost weight to 0.02, 0.05, or 0.10 keeps every success above every failure. This is a limited sensitivity check, not coefficient tuning.
-- These checks validate intended rankings on selected trajectories. They do not prove that a trained policy will improve, prevent unsupported explanations, or establish that the candidate is superior to the current reward in training. No training has run.
+- These checks validate intended rankings on selected trajectories. They do not prove that a trained policy will improve, prevent unsupported explanations, or establish that the candidate is superior to the current reward in training. No training had run at the time of this original reward analysis; the subsequent pilot is reported below.
 
 ### Reproduce and inspect
 
@@ -208,7 +208,7 @@ python -m experiments_RL.Case_ServiceDesk.Agent_System.reward_analysis --live ex
 
 ## Controller preparation — review before training
 
-The user selected **preparation only**. The controller, episode-level learning/evaluation harness, scenario split, reward connection, and checkpoint/comparison guards are implemented. No live API calls, training campaign, trained checkpoint, or RL-versus-LLM result was produced in this preparation. Unit tests use fake completions and disposable artificial learner updates.
+This section records the original **preparation-only** stage. The subsequent evidence-aware pilot below supersedes its controller input representation. The controller, episode-level learning/evaluation harness, scenario split, reward connection, and checkpoint/comparison guards were implemented without live API calls, a training campaign, or a trained checkpoint. Unit tests used fake completions and disposable artificial learner updates.
 
 - **First learner:** tabular [Q-learning (Watkins and Dayan)](https://www.gatsby.ucl.ac.uk/~dayan/papers/cjch.pdf), with learning rate 0.2 and undiscounted `gamma=1`. This avoids adding a neural-network/GPU stack for a small set of choices. DQN/PPO and LLM-weight training remain alternatives for later. The coarse controller observation is not guaranteed Markov; there is no convergence or optimality claim.
 - **Controller inputs:** public budget bucket, mask of inspected artifacts, current verification status, whether a repair occurred, last tool, call/decision buckets, ticket status, requested role, and approval state. The controller gets no fault label, variant name, seed, employee ID, evaluator internals, or handcrafted diagnosis detector. It does not interpret raw evidence text; the fixed LLM does.
@@ -251,13 +251,55 @@ python3 -m experiments_RL.Case_ServiceDesk.Agent_System.controller_experiment --
 
 The new directory contains a [manifest](runs/controller_preparation_20261129/manifest.json) with split definitions/source hashes and an [untrained checkpoint](runs/controller_preparation_20261129/untrained_controller.json) with an empty Q table and zero training episodes/updates. The command refuses an existing output directory. These generated artifacts are git-ignored.
 
+## Evidence-aware controller pilot
+
+The user subsequently authorized **adding evidence summaries first, then training the evidence-aware controller**. The pilot under `runs/evidence_controller_pilot_20261129_v2/` is **complete**. It did not improve on the fixed LLM. Preparation tests and exploratory training outcomes are separate from the frozen test comparison below.
+
+- **Evidence input:** after each nonterminal tool action, the same fixed hosted LLM summarizes only the public initial observation and observed tool history into up to four facts and three unresolved questions. Facts cite existing evidence IDs. The summarizer does not receive the selected fault, variant, split, seed, evaluator metadata, or private fields; its role is to describe observations, not prescribe tool choices or repairs. The investigator still sees the original tool evidence.
+- **Trainable policy:** generic signed hashing of summary words/bigrams plus public progress features feeds a small linear Q function (1,024 features × eight action choices). The controller can therefore respond to evidence contents rather than progress alone. Generic identifier normalization limits memorizing employee/ticket IDs; there is no handwritten fault detector or root-cause feature list. This is lexical feature learning, not a pretrained semantic embedding or LLM-weight update. Hashed features can collide and synonyms need not share representations.
+- **Reason for changing the learner representation:** an exact table keyed by unrestricted text would rarely revisit the same state. Linear features share parameters across summaries. The original tabular progress-only controller remains intact. Linear off-policy Q-learning on partially observed histories has no convergence/optimality guarantee; this small pilot may fail to improve.
+- **Summary overhead is charged:** summary and investigator calls share the same 14-call episode cap; both kinds incur `-0.02` per completed call and contribute tokens/latency/provider errors. Reward v2 otherwise stays unchanged. The fixed-LLM reference has no extra summarizer. The untrained and trained evidence-aware policies both pay for it, separating architectural overhead from learning effects. Invalid summary shape/reference/length terminates the episode as an investigation failure; provider interruption censors the whole episode and blocks updates.
+- **Frozen schedule:** learner seed 0, alpha 0.05, gamma 1; up to 30 balanced training scenarios (all three train variants × five fault/control labels at seeds 11 and 23), exploration 0.6 → 0.2. This is a subset of the frozen 60-scenario train pool. Training cap 350 provider attempts; candidate checkpoints at episode 15 and at the end; the same ten validation scenarios select by success first, cost second, calls third. All 20 frozen test scenarios then run for the fixed LLM, untrained evidence-aware controller, and chosen trained controller, with no updates/exploration.
+- **Total call bound:** 1,500 attempts announced for this work. An initial smoke run made two calls before stopping on a question-length bound; its artifacts remain in `runs/evidence_controller_pilot_20261129/`. Fact/question bounds were relaxed to 500/300 characters and stated explicitly in the prompt. The corrected run allows at most 1,498 additional attempts. No failed smoke data trains the policy. Provider-call logs checkpoint after every request; reports, episode trajectories, and learned checkpoints checkpoint throughout the run.
+- **Limits of summarization:** schema and evidence-reference checks do not prove that facts faithfully describe their cited evidence. A summary can omit distinctions, hallucinate, or lose temporal context. Known fault families and one learner seed also limit claims. Test results are not used to tune this run, and the same test split must not become a development set afterward.
+- **Checks before live training:** 68 tests passed, adding content-sensitive/ID-normalized features, summary billing and caps, malformed summaries, provider censoring, linear updates/checkpoints, budget ledger, balanced train schedule, and summary-aware OpenEnv handoff using fake replies. The corrected real-model smoke completed a healthy investigation successfully before learning began.
+
+### Pilot results — November 29, 2026
+
+- Training stopped at its 350-attempt cap after 28 of the 30 scheduled episodes. All 15 train variant/fault combinations were covered. One episode had a provider timeout and was excluded from updates: 27 learned episodes produced 231 TD updates. No LLM weights changed.
+- Validation selected `checkpoint_final.json`: 8/10 complete investigations versus 7/10 for the episode-15 checkpoint. Both checkpoints chose `ask_llm` on all 66 observed validation decisions; different validation scores therefore do not establish a learned behavioral improvement.
+- All three policies attempted the same 20 held-out scenarios. A provider outage affected all three attempts for `retry_depth/223/premature_close`; that scenario is censored across the matched comparison, leaving 19. There was also one provider timeout during training. Errors and partial usage remain in the logs.
+
+| Matched test metric | Fixed LLM | Untrained evidence-aware controller | Trained evidence-aware controller |
+| --- | ---: | ---: | ---: |
+| Complete diagnosis + verified outcome | 19/19 | 16/19 | 16/19 |
+| Explicitly verified outcomes | 19/19 | 19/19 | 19/19 |
+| Mean action cost | 8.84 | 8.89 | 8.95 |
+| Mean completed calls, summaries included | 6.79 | 12.42 | 12.42 |
+| Mean reward v2 | 3.422 | 2.517 | 2.515 |
+| Provider-error episodes, all 20 attempts | 1 | 1 | 1 |
+| Tokens, all 20 attempts including partial usage | 240,229 | 432,848 | 447,982 |
+
+- **What failed:** each controller had three call-limit failures after successful explicit verification, before final diagnosis submission. There were no wrong submitted diagnoses or invalid replies in the test run. The stricter end-to-end success definition requires that final submission; repair verification alone is reported separately.
+- **What the trained policy actually chose:** all 132 test controller decisions were `ask_llm`; zero were direct evidence gathering, reproduction, or verification. Training changed action values but did not produce a different greedy workflow on observed validation/test states. Differences between the two controller columns are not evidence of learning gains; their observed controller choices were identical and hosted LLM generations can vary.
+- **Successful-case cost check:** 15 scenarios succeeded under all three policies. Mean action costs on that common subset were 8.60 / 8.53 / 8.53. This tiny subset difference is not an overall improvement, given the missing submissions, extra calls/tokens, and unchanged controller choices.
+- **Resources and audit:** 1,227 attempts in the corrected run plus two aborted-smoke attempts = 1,229 total, below the announced 1,500 cap. Known provider-reported usage across both runs: 2,367,404 tokens; estimated-cost-field sum 0.10883861968 (not an independently verified bill; failed-request charges may be unknown). Audit reconciles all attempts/completions with episode records, confirms frozen selected weights, rechecks comparison metrics, and verifies 27 source snapshot hashes. All 68 automated tests passed on the final functional code.
+- **Interpretation:** the full RL train/validate/frozen-test workflow now runs, but this small one-seed pilot does not show improved decision-making or generalization. Mandatory per-tool summaries add measurable overhead. A reasonable next engineering experiment is selective/on-demand summaries, followed by a better-supported learning experiment using training/validation data. Do not increase training or alter the reward merely to make this test result look better; reserve a fresh confirmatory test set if these results guide changes. Reward v2 remains unchanged.
+
+```bash
+# Live model usage; choose a new output directory:
+python -m experiments_RL.Case_ServiceDesk.Agent_System.controller_pilot --output experiments_RL/Case_ServiceDesk/Agent_System/runs/new_evidence_controller_pilot --max-live-calls 1500 --train-episodes 30 --seed 0
+```
+
+The [pilot manifest](runs/evidence_controller_pilot_20261129_v2/manifest.json) freezes source hashes, prompts, encoder, split/schedule, and bounds. Its inherited zero counters describe manifest creation; final totals are in the [report](runs/evidence_controller_pilot_20261129_v2/report.json) and [per-request ledger](runs/evidence_controller_pilot_20261129_v2/provider_calls.jsonl). Also available: [readable comparison](runs/evidence_controller_pilot_20261129_v2/report.md), [selected trained checkpoint](runs/evidence_controller_pilot_20261129_v2/selected.json), [per-case CSV](runs/evidence_controller_pilot_20261129_v2/test_metrics.csv), [audit](runs/evidence_controller_pilot_20261129_v2/audit.json), and [exact runtime Python snapshot](runs/evidence_controller_pilot_20261129_v2/source_snapshot). Generated artifacts remain git-ignored.
+
 ## Boundaries and next steps
 
 - Repairs are predefined configuration changes, not arbitrary source patches. Verification demonstrates recovery on clean replay, not cleanup of incorrect permissions already granted in a live deployment.
 - The baseline has rules for the known fault families. Passing them establishes environment behavior, not learned generalization.
 - Fault labels and evaluators are excluded from policy observations. Local Python internals are not a security boundary; future external agents need isolated tool access.
 - Regression checks are independent of repairable configuration, but the synthetic suite is small and visible. Passing it does not establish production reliability or eliminate reward hacking.
-- Next: review the prepared controller and frozen split, choose a bounded training schedule, then run the first controller experiment and fresh matched comparison. User selected preparation only for the current turn. Add MCP, unseen mechanisms, causal experiments, and specialist agents in later stages.
+- Next: discuss the negative pilot result and summary overhead before authorizing another experiment. Keep the fixed LLM as the current stronger reference. Add MCP, unseen mechanisms, causal experiments, and specialist agents in later stages.
 
 ## Files
 
@@ -275,5 +317,8 @@ The new directory contains a [manifest](runs/controller_preparation_20261129/man
 - `controller.py`: public progress encoding, tabular policy/checkpoints, fixed-LLM handoff, and reward-v2 transitions.
 - `controller_experiment.py`: preparation-only CLI, frozen split, future episode harness, validation ranking, and test comparison guards.
 - `test_controller.py`: offline controller, split, reward, checkpoint, and comparison checks.
+- `evidence_controller.py`: frozen-LLM evidence summaries, generic text features, linear Q policy, and paid summary-aware loop.
+- `controller_pilot.py`: bounded live orchestration, request ledger, training/checkpoints, validation selection, and frozen test report.
+- `test_evidence_controller.py`: summary grounding references, content-aware features, overhead/caps, learner, and request-budget checks.
 - `openenv_service_desk/`: optional typed OpenEnv environment, client, local server, demos, and parity/isolation tests.
 - `requirements-openenv.txt`: pinned optional OpenEnv dependency.

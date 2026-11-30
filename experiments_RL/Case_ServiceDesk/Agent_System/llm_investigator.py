@@ -132,10 +132,10 @@ class DeepInfraClient:
     def from_env(cls, env_file=None):
         return cls(*load_settings(env_file))
 
-    def complete(self, messages):
+    def complete(self, messages, response_format=None):
         payload = {"model": self.model, "messages": messages,
                    "temperature": 0, "max_tokens": self.max_tokens,
-                   "response_format": decision_response_format()}
+                   "response_format": response_format if response_format is not None else decision_response_format()}
         request = Request(ENDPOINT, data=json.dumps(payload).encode(), headers={
             "Authorization": f"Bearer {self._api_key}", "Content-Type": "application/json",
         }, method="POST")

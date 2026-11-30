@@ -1,6 +1,6 @@
 """Prepare a reviewable controller experiment; CLI never trains or calls a model.
 
-The Python harness supports future explicitly requested runs and enforces the
+The Python harness supports explicitly requested live runs and enforces the
 split boundary. This preparation command only saves a manifest and zero-update
 checkpoint. No live model client is created here.
 """
@@ -52,8 +52,8 @@ def validate_spec(spec):
 
 def run_prepared_episode(spec, client, policy, controller=None, *, learn=False,
                          epsilon=0, budget=24, max_calls=14, max_decisions=48,
-                         transport="openenv"):
-    """Future live harness; invoked only with fake clients in preparation tests."""
+                         transport="openenv", evidence_aware=False):
+    """Shared split-checked episode harness; the CLI remains preparation-only."""
     validate_spec(spec)
     if policy not in ("fixed_llm", "untrained_controller", "trained_controller"):
         raise ValueError("Unknown comparison policy")
@@ -77,6 +77,10 @@ def run_prepared_episode(spec, client, policy, controller=None, *, learn=False,
         initial = env.reset(spec.seed) if transport == "openenv" else env.reset(spec.seed, spec.fault, spec.variant)
         if policy == "fixed_llm":
             detail = investigate_llm(env, initial, client, max_calls)
+        elif evidence_aware:
+            from .evidence_controller import investigate_evidence_aware
+            detail = investigate_evidence_aware(env, initial, client, controller, max_calls,
+                                                max_decisions, epsilon)
         else:
             detail = investigate_controlled(env, initial, client, controller, max_calls,
                                              max_decisions, epsilon)
