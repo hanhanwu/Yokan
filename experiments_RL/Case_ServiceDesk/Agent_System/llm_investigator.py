@@ -166,12 +166,18 @@ def investigate_llm(env, initial, client, max_calls=14, on_turn=None):
     messages = [{"role": "system", "content": SYSTEM_PROMPT + "\nAction costs: " + json.dumps(COSTS)},
                 {"role": "user", "content": json.dumps(initial)}]
     turns = []
+    attempted_calls = 0
+    provider_errors = []
     result = {"success": False, "termination": "model_call_limit"}
     for index in range(max_calls):
+        attempted_calls += 1
+        started = time.monotonic()
         try:
             completion = client.complete(deepcopy(messages))
         except ProviderError as exc:
             result = {"success": False, "termination": "provider_error", "error": str(exc)}
+            provider_errors.append({"call": index + 1, "error": str(exc),
+                                    "latency_seconds": round(time.monotonic() - started, 3)})
             break
         content = completion["content"]
         messages.append({"role": "assistant", "content": content})
@@ -195,4 +201,5 @@ def investigate_llm(env, initial, client, max_calls=14, on_turn=None):
         # Rewards are logged for evaluation; the policy sees only tool feedback.
         messages.append({"role": "user", "content": json.dumps(observation)})
     return {"model": client.model, "outcome": result, "model_calls": len(turns),
+            "attempted_calls": attempted_calls, "provider_errors": provider_errors,
             "turns": turns, "trajectory": env.trajectory()}

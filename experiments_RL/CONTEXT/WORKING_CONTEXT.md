@@ -2,14 +2,16 @@
 
 ## Resume here
 
-- **Last updated:** November 28, 2026. This file is the project handoff; read it before continuing, then inspect the relevant source and current git changes.
-- **Current milestone:** the synthetic service-desk application, scripted investigator, fixed LLM investigator, independent evaluator, and local OpenEnv wrapper are implemented. No RL policy has been trained.
-- **Next milestone:** experience generation and reward design. Build a batch experiment runner for scripted and fixed LLM investigations, covering all four faults plus healthy controls across several seeds.
-  - Suggested initial seeds: 0, 7, and 19. Record diagnosis, verified repair success, action cost, model calls, invalid replies, token usage, and provider errors separately.
-  - Preserve per-episode trajectories and produce a readable comparison summary. Keep provider failures separate from investigation failures, and keep fault labels outside model inputs.
-  - Then compare reward definitions against the same independent outcome metrics. Rescoring fixed-policy trajectories helps inspect incentives; showing that rewards improve behavior requires training a policy later.
+- **Last updated:** November 29, 2026. This file is the project handoff; read it before continuing, then inspect the relevant source and current git changes.
+- **Current milestone:** environment, both investigators, independent evaluator, OpenEnv wrapper, batch collection, and offline reward comparisons are implemented. No RL policy has been trained.
+- **Completed next steps:** 15 live fixed-LLM episodes through OpenEnv (four faults plus healthy at seeds 0, 7, 19), 150 controlled reward probes, and comparison of four candidate rewards. All 15 live diagnoses/outcomes passed; provider errors: zero; average action cost: 10.33; model calls: 121; invalid replies: 12.
+  - Focus development on the LLM investigator. Retain the scripted policy as a cheap reference, without developing a separate learning track for it.
+  - Labels remain outside model inputs. Logs include final independent replay checks, per-call usage, attempted/completed calls, invalid replies, provider errors, and complete trajectories. Provider-error episodes are censored from investigation reward/outcome means.
+- **Next milestone:** discuss the proposed reward with the user before training. Recommendation: terminal +4 for complete success or -1 for investigation failure, minus 0.05 × action cost, 0.02 × completed model calls, and 0.05 × invalid replies. This is an offline candidate; the environment still uses its original reward.
+  - Both current and proposed rewards pass 135/135 specified matched ranking checks. Success-only reward has 48 efficiency ties; a naive +1-per-passing-verification design reverses 15 preferences by rewarding repeated verification.
+  - Identity cases consistently delay directory inspection; invalid final submissions are a protocol issue. Consider straightforward engineering fixes and harder scenarios before attributing improvements to training. Rescoring cannot establish learned behavioral improvement.
 - **Working style:** the user wants the full practical workflow and explanations as needed, rather than a long prerequisite course. Keep documentation brief, use bullets/subpoints, and preserve the investigator table and simple diagram.
-- **Scope of this update:** documentation only. Batch evaluation and reward comparisons are not implemented yet; the results below are previous validated runs.
+- **Scope of this update:** batch/reward code, live evaluation, offline checks, and documentation. User requested completing experience collection and candidate reward design first, then discussing training; do not start training yet.
 
 ## Goals
 
@@ -104,10 +106,10 @@ flowchart TB
 - **OpenEnv wrapper:** optional [local server and typed client](../Case_ServiceDesk/Agent_System/openenv_service_desk/README.md), pinned to OpenEnv 0.15.0 in a separate virtual environment.
   - Both investigators use the same actions through a WebSocket connection; the application and evaluator logic are unchanged.
   - Public session state contains only progress. Fault selection stays in the experiment harness; selected labels and evaluator internals are not exposed through client tools.
-- **Last verified:** 26 automated tests passed without model API calls: 12 environment/baseline, seven LLM-loop/transport, and seven OpenEnv tests.
+- **Last verified:** 36 automated tests passed without model API calls: 12 environment/baseline, seven LLM-loop/transport, ten batch/reward, and seven OpenEnv tests.
   - Scripted coverage includes all four faults and a healthy control across 10 seeds.
   - The four-fault demo succeeds at cost 9 per investigation under the initial illustrative cost model.
-  - The live LLM result below covers one seed; no RL-trained policy or generalization result exists yet.
+  - The latest live LLM batch covers all five scenarios at three seeds; no RL-trained policy or generalization result exists yet.
 - **Current limits:** local simulator and OpenEnv transport are implemented; Gymnasium adaptation, MCP, container deployment, and RL training remain future work.
   - Evidence references are validated for existence; explanation quality is not graded yet.
 
@@ -120,6 +122,9 @@ flowchart TB
 | [`investigator.py`](../Case_ServiceDesk/Agent_System/investigator.py) | Scripted baseline |
 | [`llm_investigator.py`](../Case_ServiceDesk/Agent_System/llm_investigator.py) | DeepInfra transport, dotenv loading, JSON action protocol, and bounded LLM loop |
 | [`demo.py`](../Case_ServiceDesk/Agent_System/demo.py), [`llm_demo.py`](../Case_ServiceDesk/Agent_System/llm_demo.py) | Existing single-seed demos and JSON reports |
+| [`batch.py`](../Case_ServiceDesk/Agent_System/batch.py) | Multi-seed LLM/scripted collection, controlled probes, checkpoints, evaluator replay, and readable summaries |
+| [`rewards.py`](../Case_ServiceDesk/Agent_System/rewards.py), [`reward_analysis.py`](../Case_ServiceDesk/Agent_System/reward_analysis.py) | Offline candidates, matched rankings, and cost sensitivity |
+| [`test_batch.py`](../Case_ServiceDesk/Agent_System/test_batch.py) | Partial outcomes, provider accounting, replay integrity, and reward incentive checks |
 | [`openenv_service_desk/`](../Case_ServiceDesk/Agent_System/openenv_service_desk/README.md) | Typed wrapper, client bridge, temporary local server, demo, and integration tests |
 | [`test_system.py`](../Case_ServiceDesk/Agent_System/test_system.py), [`test_llm.py`](../Case_ServiceDesk/Agent_System/test_llm.py) | Core behavior and offline LLM checks |
 
@@ -128,7 +133,7 @@ flowchart TB
 - **Reset/repair meaning:** reset restores the injected fault and clean data. Repair changes predefined configuration; reproduce and verify run fresh requests. This does not clean up incorrect grants in a live system.
 - **Independent evaluation:** expected access comes from canonical directory/request data, not the target agent's mappings or success messages. Verification covers the incident plus 12 employee/approval/role cases. Diagnosis is scored separately using the injected label.
 - **Initial reward:** `-0.05 × action cost`, plus `+1` at submission for a correct diagnosis with existing evidence references, plus `+3` for explicitly verified recovery after the latest repair. Overall success requires both diagnosis and recovery.
-  - These rewards have not been compared with alternatives. An evidence ID's existence does not establish that the explanation is supported.
+  - Four offline candidates have now been compared; see the latest batch below. An evidence ID's existence does not establish that the explanation is supported.
 - **Keep comparisons interpretable:** hold scenarios, available information, action budgets, and independent outcome checks comparable. ID variation is not an unseen failure mechanism.
 - **Credentials and artifacts:** read root `.env` settings without printing credentials. Generated `runs/` files and `.venv-openenv/` are git-ignored and may be missing in a fresh checkout; recreate them using the commands below. Use distinct `--output` paths to preserve previous reports.
 
@@ -158,7 +163,24 @@ flowchart TB
 - **Live LLM smoke test:** the configured model diagnoses and repairs the identity-mapping fault through OpenEnv at seed 7: 10 calls, cost 14, return 3.30, one corrected malformed reply.
   - Other fault families have not yet been evaluated with live LLM calls through OpenEnv. Transport parity does not require identical generated text across model runs.
 - **Artifacts:** [`openenv_scripted_seed7.json`](../Case_ServiceDesk/Agent_System/runs/openenv_scripted_seed7.json) and [`openenv_llm_seed7.json`](../Case_ServiceDesk/Agent_System/runs/openenv_llm_seed7.json).
-- **Next:** generate varied successful and failed investigations, expand controls/seeds, and compare reward designs before introducing a trainer.
+- **Follow-up completed:** the three-seed LLM batch and reward probes below. Training remains pending user discussion.
+
+## Latest batch and proposed reward — November 29, 2026
+
+- Full explanation, results table, formulas, reasons, and commands: [Agent_System README, batch evaluation](../Case_ServiceDesk/Agent_System/README.md#batch-evaluation-and-reward-experiments).
+- **Live model:** `deepseek-ai/DeepSeek-V4.1-Flash-1017`, unchanged prompt/model, OpenEnv transport, budget 24, max calls 14; all four faults and healthy controls across seeds 0, 7, 19.
+  - 15/15 correct diagnoses and verified outcomes; no healthy-case repairs; zero provider errors.
+  - Mean action cost 10.33; 121 attempted/completed calls; 12 invalid replies (eight missing `evidence_summary`, four malformed JSON), all at final submission and corrected on the next call.
+  - Identity mapping: cost 15 and 11 calls in every seed; directory inspection follows unsuccessful verification. Other mean costs: role 8.67, adapter 10, premature closure 10, healthy 8.
+  - Usage: 265,787 prompt + 5,927 completion = 271,714 tokens. Provider-reported estimated-cost sum: 0.00729929088; not an independently verified bill.
+- **Controlled probes:** 150 hand-authored trajectories, including 87 failures; authors know labels, so these are incentive probes rather than LLM results. Compare efficient completion against extra inspection, all repairs, wrong repair/diagnosis, diagnosis only, missing verification/evidence, repeated verification, and exhausted budget.
+  - Current and recommended rewards satisfy 135/135 specified pair preferences. Success-only has 48 ties; naive dense verification bonuses reverse 15 pairs. Current partial-credit reward assigns positive returns to 57 failed investigations, by design; this alone does not make it incorrect.
+- **Recommended candidate:** `R = (4 if success else -1) - 0.05*action_cost - 0.02*completed_model_calls - 0.05*invalid_replies`.
+  - Prefer complete diagnosis plus verified outcome; penalize waste and malformed replies; avoid per-verification income. Healthy cases need no repair. Provider errors get no investigation reward rather than a failure penalty.
+  - Cost/call/invalid penalties accrue per action/reply, outcome reward at submission or policy budget/call limit. Future training must define discount/truncation handling; current comparison is undiscounted episode rescoring.
+  - Coefficients are design choices, not optimized. Success remains above failure at action weights 0.02, 0.05, 0.10 on these records; current 24-cost/14-call limits also give a conservative success lower bound of 1.82 for the proposed weights.
+  - Limit: success checks evidence reference existence, not semantic explanation support. No claim that rescoring improves policy behavior; no RL training has occurred.
+- **Artifacts (git-ignored):** [`batch_llm_20261129.json`](../Case_ServiceDesk/Agent_System/runs/batch_llm_20261129.json), [readable live report](../Case_ServiceDesk/Agent_System/runs/batch_llm_20261129.md), [`reward_controls_20261129.json`](../Case_ServiceDesk/Agent_System/runs/reward_controls_20261129.json), [`reward_analysis_20261129.json`](../Case_ServiceDesk/Agent_System/runs/reward_analysis_20261129.json).
 
 ## Open Sources Inspection
 
@@ -203,8 +225,8 @@ flowchart TB
   - Scripted parity: `python -m experiments_RL.Case_ServiceDesk.Agent_System.openenv_service_desk.demo`
   - LLM smoke test: add `--policy llm --fault identity_mapping` (uses DeepInfra API credits).
   - Wrapper tests: `python -m unittest experiments_RL.Case_ServiceDesk.Agent_System.openenv_service_desk.test_wrapper -v`
-- Full 26-test suite with the integration environment active:
-  - `python -m unittest experiments_RL.Case_ServiceDesk.Agent_System.test_system experiments_RL.Case_ServiceDesk.Agent_System.test_llm experiments_RL.Case_ServiceDesk.Agent_System.openenv_service_desk.test_wrapper -v`
+- Full 36-test suite with the integration environment active:
+  - `python -m unittest experiments_RL.Case_ServiceDesk.Agent_System.test_system experiments_RL.Case_ServiceDesk.Agent_System.test_llm experiments_RL.Case_ServiceDesk.Agent_System.test_batch experiments_RL.Case_ServiceDesk.Agent_System.openenv_service_desk.test_wrapper -v`
 - Setup reminders:
   - If missing, create `.venv-openenv` under `Case_ServiceDesk/Agent_System` and install `requirements-openenv.txt` there; OpenEnv is pinned to 0.15.0. Full commands are in the linked setup instructions.
   - LLM demos read `deepinfra_api_key` (or `DEEPINFRA_API_KEY`) and `LLM_MODEL` from the root `.env` or process environment. They incur provider usage; offline tests do not.
@@ -218,16 +240,16 @@ flowchart TB
   - **Reviewed:** all five projects above; OpenEnv runtime exploration is complete for this local prototype.
   - **Next:** strengthen state-change checks using AppWorld's design as we expand scenarios.
 - **Experience and rewards:** record investigation trajectories; compare diagnosis and verified-repair rewards.
-  - **Started:** scripted and LLM trajectory export, action costs, and an initial diagnosis/repair reward.
-  - **Next:** generate varied successful and failed investigations; separate outcome measures from reward timing and compare sparse versus dense feedback using the same evaluator. Use Verifiers as a scoring-design reference.
+  - **Done:** checkpointed three-seed LLM batch, 150 controlled probes, independent final replay, four offline reward candidates, matched rankings, and limited cost sensitivity.
+  - **Next:** discuss the recommended success-gated reward and limitations with the user before choosing a training experiment. Timing/discount effects still require a trainer; no behavioral improvement is established by rescoring.
 - **Adaptive decisions:** compare rules, bandits for limited choices, DQN, and PPO.
   - **Done — scripted investigator:** rules diagnose and repair the four known fault families; serves as the comparison baseline.
   - **To do — contextual-bandit investigator:** learn limited choices, such as selecting the next diagnostic test; evaluate its limitations on multi-step investigations.
   - **To do — DQN and PPO investigators:** define numeric observations and action encoding, then train policies to select investigation actions from episode rewards.
   - Compare policies using comparable information and budgets; measure diagnosis accuracy, verified repair success, cost, and variation across seeds.
 - **Agentic RL:** optimize an LLM investigator's multi-turn tool use.
-  - **Done — fixed LLM investigator:** live four-fault evaluation passes for seed 7; the OpenEnv identity-fault smoke test also passes. No model weights are updated.
-  - **Next — expand baseline evaluation:** test more seeds and healthy controls, inspect failed or inefficient investigations, and identify a concrete behavior to improve.
+  - **Done — fixed LLM investigator:** all four faults and healthy controls pass through OpenEnv at seeds 0, 7, 19. No model weights are updated.
+  - **Next — discuss training target:** earlier decisive evidence gathering and cheaper successful investigation are concrete opportunities. Final-reply JSON reliability may be addressed through engineering first; unseen mechanisms and harder variants remain untested.
   - **To do — LLM with a learned controller:** train tool-selection, delegation, or stopping decisions while keeping the LLM weights fixed.
   - **To do — RL-trained LLM investigator:** optimize model weights from multi-turn investigation rewards, subject to available training resources and trainable model access.
   - Evaluate Agent Lightning for retaining the investigator's tool loop; use AgentGym-RL as an alternative and a reference for multi-turn training. Choose one training stack after a small integration experiment.

@@ -85,6 +85,9 @@ class LLMTests(unittest.TestCase):
         result = investigate_llm(env, env.reset(7), client)
         self.assertEqual(result["outcome"]["termination"], "provider_error")
         self.assertEqual(len(result["trajectory"]), 1)
+        self.assertEqual(result["model_calls"], 1)
+        self.assertEqual(result["attempted_calls"], 2)
+        self.assertEqual(len(result["provider_errors"]), 1)
 
     def test_dotenv_is_literal_and_process_environment_takes_precedence(self):
         with tempfile.TemporaryDirectory() as directory:
